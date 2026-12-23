@@ -1,12 +1,3 @@
-"use client";
-
-import { useRef } from "react";
-import gsap from "gsap";
-import { useGSAP } from "@gsap/react";
-import { PSN_DURATION, PSN_GSAP_EASE } from "@/lib/motion";
-
-gsap.registerPlugin(useGSAP);
-
 const STUDIO_METRICS = [
   { label: "ENGAGEMENT", value: "4.8x" },
   { label: "CONVERSIONS", value: "+38%" },
@@ -18,35 +9,12 @@ const STUDIO_METRICS = [
  * Minimal inline editorial statistics positioned cleanly in the Hero-to-Gallery
  * transition area at 70% opacity — pure typography with zero backgrounds,
  * borders, glass pills, shadows, or decorative containers.
+ *
+ * Pure Server Component animated via GPU-composited CSS keyframes (zero JS).
  */
 export function TransitionMetrics() {
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useGSAP(
-    () => {
-      const mm = gsap.matchMedia();
-      mm.add("(prefers-reduced-motion: no-preference)", () => {
-        gsap.fromTo(
-          rootRef.current,
-          { opacity: 0, y: 10 },
-          {
-            opacity: 1,
-            y: 0,
-            duration: PSN_DURATION.base,
-            delay: 0.56,
-            ease: PSN_GSAP_EASE.out,
-            clearProps: "transform,opacity",
-          },
-        );
-      });
-      return () => mm.revert();
-    },
-    { scope: rootRef },
-  );
-
   return (
     <div
-      ref={rootRef}
       data-transition-metrics
       aria-label="Key performance highlights"
       className="relative z-20 mt-0 w-full px-5 pb-6 pt-2 sm:-mt-10 sm:px-8 sm:pb-6 sm:pt-0 lg:-mt-11 lg:pb-2"

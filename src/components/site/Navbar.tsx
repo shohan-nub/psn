@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Logo } from "@/components/brand/Logo";
 import { ArrowUpRight } from "@/components/ui/icons";
 import { cn } from "@/lib/cn";
@@ -83,6 +83,7 @@ export function Navbar() {
         <a
           href="#"
           data-nav-reveal
+          style={{ "--nav-i": 0 } as CSSProperties}
           className="relative z-[60] rounded-md outline-none focus-visible:ring-2 focus-visible:ring-lime/70 focus-visible:ring-offset-4 focus-visible:ring-offset-transparent"
           aria-label="PSN Studio — Home"
         >
@@ -96,7 +97,11 @@ export function Navbar() {
           className="absolute left-1/2 top-1/2 hidden -translate-x-1/2 -translate-y-1/2 items-center gap-1 md:flex"
         >
           {NAV_LINKS.map((link, i) => (
-            <li key={link.label} data-nav-reveal>
+            <li
+              key={link.label}
+              data-nav-reveal
+              style={{ "--nav-i": i + 1 } as CSSProperties}
+            >
               <a
                 ref={(el) => {
                   linkRefs.current[i] = el;
@@ -130,17 +135,12 @@ export function Navbar() {
           <a
             href="#contact"
             data-nav-reveal
-            className="glass-pill group relative hidden h-11 items-center gap-2.5 overflow-hidden rounded-full border border-[#D5FF69]/25 pl-5 pr-1.5 text-[0.875rem] font-medium text-[#F7F9F4] outline-none transition-[border-color,box-shadow,background-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-lime/55 hover:shadow-[0_0_0_4px_rgb(183_255_0/0.09),0_10px_30px_-8px_rgb(183_255_0/0.4)] focus-visible:border-lime/75 sm:inline-flex"
+            style={{ "--nav-i": 6 } as CSSProperties}
+            className="glass-pill group relative hidden h-11 items-center gap-2.5 overflow-hidden rounded-full border border-[#D5FF69]/25 pl-5 pr-1.5 text-[0.875rem] font-medium text-[#F7F9F4] outline-none transition-[border-color,background-color] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:border-[#D5FF69]/50 hover:bg-[#142D0B]/40 focus-visible:border-lime/75 sm:inline-flex"
           >
-            {/* soft lime wash on hover */}
-            <span
-              aria-hidden="true"
-              className="absolute inset-0 -z-10 bg-[radial-gradient(120%_140%_at_100%_50%,rgb(183_255_0/0.24),transparent_60%)] opacity-0 transition-opacity duration-500 group-hover:opacity-100"
-            />
             Get in Touch
-            <span className="relative grid size-8 place-items-center overflow-hidden rounded-full bg-lime text-ink transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-105">
-              <ArrowUpRight className="size-3.5 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-4 group-hover:-translate-y-4" />
-              <ArrowUpRight className="absolute size-3.5 -translate-x-4 translate-y-4 transition-transform duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0 group-hover:translate-y-0" />
+            <span className="relative grid size-8 place-items-center rounded-full bg-lime text-ink">
+              <ArrowUpRight className="size-3.5 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
             </span>
           </a>
 
@@ -148,6 +148,7 @@ export function Navbar() {
             ref={menuButtonRef}
             type="button"
             data-nav-reveal
+            style={{ "--nav-i": 6 } as CSSProperties}
             aria-expanded={open}
             aria-controls="mobile-menu"
             aria-label={open ? "Close menu" : "Open menu"}

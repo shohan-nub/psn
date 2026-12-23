@@ -21,6 +21,7 @@ import { type ClassValue, clsx } from "clsx";
 import gsap from "gsap";
 import { useReducedMotion } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { isFastScrolling } from "@/lib/webgl";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -283,8 +284,9 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
     React.useLayoutEffect(() => {
       const el = root.current;
       if (!el || typeof ResizeObserver === "undefined") return;
-      const ro = new ResizeObserver(() => {
-        if (el.clientWidth > 0) setRoom(el.clientWidth - 16);
+      const ro = new ResizeObserver((entries) => {
+        const w = entries[0]?.contentRect.width;
+        if (w && w > 0) setRoom(w - 16);
       });
       ro.observe(el);
       return () => ro.disconnect();
@@ -383,7 +385,17 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
       else paused.current.away = false;
       const t = window.setInterval(() => {
         const p = paused.current;
-        if (!dealt.current || p.hover || p.focus || p.away || dragging.current || document.hidden) return;
+        if (
+          !dealt.current ||
+          p.hover ||
+          p.focus ||
+          p.away ||
+          dragging.current ||
+          isFastScrolling() ||
+          document.hidden
+        ) {
+          return;
+        }
         // A different way each time, like a hand would throw it.
         sendBack((["left", "right", "up", "down"] as const)[Math.floor(Math.random() * 4)]!);
       }, Math.max(1500, autoplay));
@@ -479,27 +491,18 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
     });
 
     // Drag the front card: it follows the hand and leans into the move; a throw decides the rest.
+    // Cards remain completely still on passive mouse hover (zero hover tilt or lift).
     const dragging = React.useRef<{ x: number; y: number; t: number; vx: number; vy: number; touch: boolean } | null>(null);
-    const frontRectRef = React.useRef<DOMRect | null>(null);
     const onDown = contextSafe((e: React.PointerEvent) => {
       if (busy.current || !dealt.current || e.button !== 0) return;
       dragging.current = { x: e.clientX, y: e.clientY, t: performance.now(), vx: 0, vy: 0, touch: e.pointerType !== "mouse" };
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     });
     const onMove = contextSafe((e: React.PointerEvent) => {
+      const g = dragging.current;
+      if (!g) return;
       const el = els.current[order.current[0]!];
       if (!el) return;
-      const g = dragging.current;
-      if (!g) {
-        // A small tilt toward a mouse; cached rect avoids per-move layout thrashing.
-        if (still || busy.current || e.pointerType !== "mouse") return;
-        const r = frontRectRef.current ?? el.getBoundingClientRect();
-        frontRectRef.current = r;
-        const px = (e.clientX - r.left) / r.width;
-        const py = (e.clientY - r.top) / r.height;
-        gsap.to(el, { rotationY: (px - 0.5) * 8, rotationX: -(py - 0.5) * 8, duration: 0.45, ease: "power2.out", overwrite: "auto" });
-        return;
-      }
       // Screen pixels to the stack's own, so the card stays under the finger when scaled.
       const k = fitRef.current;
       const dx = (e.clientX - g.x) / k;
@@ -545,10 +548,7 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
       settle();
     });
     const onLeave = contextSafe(() => {
-      frontRectRef.current = null;
       if (dragging.current || busy.current) return;
-      const el = els.current[order.current[0]!];
-      if (el) gsap.to(el, { rotationX: 0, rotationY: 0, duration: 0.55, ease: "power2.out" });
     });
 
     return (

@@ -23,11 +23,20 @@ export const PSN_DURATION = {
   slow: 0.8,
 } as const;
 
+export const PSN_SCRUB = {
+  /** Tight, responsive scrub for pinned fullscreen transitions. */
+  stage: 0.36,
+  /** Effortless parallax glide matching PortfolioShowcase's motion standard. */
+  parallax: 0.5,
+  /** Balanced scroll-linked reveal scrub on tablet/mobile. */
+  reveal: 0.35,
+} as const;
+
 export const PSN_SPRING = {
   /** Tactile micro-feedback (keycaps, pills, buttons). */
-  snappy: { type: "spring" as const, stiffness: 520, damping: 38 },
-  /** Weighted physical tilt for glass/device surfaces. */
-  tilt: { stiffness: 165, damping: 20, mass: 0.55 },
+  snappy: { type: "spring" as const, stiffness: 460, damping: 38 },
+  /** Calm, restrained physical lean for subtle surfaces. */
+  tilt: { stiffness: 120, damping: 24, mass: 0.8 },
 } as const;
 
 /** Window event emitted only on state transitions when opaque ash covers PrismFlow. */
@@ -62,4 +71,64 @@ export function useHydratedReducedMotion(): boolean {
     getReducedMotionSnapshot,
     getReducedMotionServerSnapshot,
   );
+}
+
+/**
+ * Latches `true` once `targetRef` comes within `rootMargin` of the viewport so
+ * heavy below-the-fold WebGL/chunked sections initialize just before arrival
+ * without repeatedly mounting/unmounting when scrolling back and forth.
+ */
+export function useNearViewport(
+  targetRef: React.RefObject<Element | null>,
+  rootMargin = "400px 0px",
+): boolean {
+  const [near, setNear] = React.useState(false);
+
+  React.useEffect(() => {
+    if (near) return;
+    const el = targetRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setNear(true);
+      return;
+    }
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setNear(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin, threshold: 0.01 },
+    );
+
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near, rootMargin, targetRef]);
+
+  return near;
+}
+
+/**
+ * Schedules a non-urgent setup task via `requestIdleCallback` with a safe
+ * `setTimeout` fallback, returning a cancel function for effect cleanup.
+ */
+export function scheduleIdleTask(
+  fn: () => void,
+  timeoutMs = 200,
+): () => void {
+  if (typeof window === "undefined") return () => {};
+  const win = window as Window & {
+    requestIdleCallback?: (
+      cb: () => void,
+      opts?: { timeout: number },
+    ) => number;
+    cancelIdleCallback?: (id: number) => void;
+  };
+  if (typeof win.requestIdleCallback === "function") {
+    const id = win.requestIdleCallback(fn, { timeout: timeoutMs });
+    return () => win.cancelIdleCallback?.(id);
+  }
+  const id = window.setTimeout(fn, 32);
+  return () => window.clearTimeout(id);
 }

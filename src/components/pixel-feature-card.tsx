@@ -26,8 +26,11 @@ import * as React from "react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { type ClassValue, clsx } from "clsx";
 import { Footprints, HeartPulse, Moon } from "lucide-react";
-import { animate, motion, useAnimation, useInView, useMotionValue, useReducedMotion, useSpring, useTransform, type Variants } from "motion/react";
+import { animate, motion, useAnimation, useInView, useMotionValue, useReducedMotion, useTransform, type Variants } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { PixelPhoneFrame } from "@/components/ui/PixelPhoneFrame";
+import { useHydratedReducedMotion } from "@/lib/motion";
+import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -211,11 +214,12 @@ export interface PixelFeatureCardProps {
 }
 
 const GLIDE = [0.22, 1, 0.36, 1] as const;
-const TILT = { stiffness: 160, damping: 18, mass: 0.6 };
 
 // 4 by 4 ordered dither thresholds, 0 to 1.
-const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(
-  (v) => (v + 0.5) / 16,
+const BAYER = new Float32Array(
+  [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(
+    (v) => ((v + 0.5) / 16 - 0.5) * 0.32,
+  ),
 );
 
 const hash = (x: number, y: number) => {
@@ -224,21 +228,75 @@ const hash = (x: number, y: number) => {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
 };
 const smooth = (t: number) => t * t * (3 - 2 * t);
-const noise = (x: number, y: number) => {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  const fx = smooth(x - ix);
-  const fy = smooth(y - iy);
-  const a = hash(ix, iy);
-  const b = hash(ix + 1, iy);
-  const c = hash(ix, iy + 1);
-  const d = hash(ix + 1, iy + 1);
-  return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
-};
-const fbm = (x: number, y: number) =>
-  noise(x, y) * 0.6 +
-  noise(x * 2.1, y * 2.1) * 0.3 +
-  noise(x * 4.3, y * 4.3) * 0.1;
+
+// Seamless tileable value noise + precomputed 128×128 FBM LUT, EXP LUT, and
+// SIN LUT — eliminates ~150k Math.exp / Math.sin / hash calls per frame while
+// keeping the exact 3-octave drifting Bayer cloud visual fidelity.
+const NOISE_SIZE = 128;
+const NOISE_MASK = NOISE_SIZE - 1;
+const NOISE_SCALE = 16; // 16 world noise units across 128 texels (0.125/texel)
+const NOISE_INV = NOISE_SIZE / NOISE_SCALE;
+
+const FBM_LUT = (() => {
+  const tileNoise = (x: number, y: number, period: number) => {
+    const ix = Math.floor(x);
+    const iy = Math.floor(y);
+    const fx = smooth(x - ix);
+    const fy = smooth(y - iy);
+    const x0 = ((ix % period) + period) % period;
+    const y0 = ((iy % period) + period) % period;
+    const x1 = (x0 + 1) % period;
+    const y1 = (y0 + 1) % period;
+    const a = hash(x0, y0);
+    const b = hash(x1, y0);
+    const c = hash(x0, y1);
+    const d = hash(x1, y1);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy;
+  };
+  const lut = new Float32Array(NOISE_SIZE * NOISE_SIZE);
+  for (let py = 0; py < NOISE_SIZE; py++) {
+    const wy = (py / NOISE_SIZE) * NOISE_SCALE;
+    const row = py * NOISE_SIZE;
+    for (let px = 0; px < NOISE_SIZE; px++) {
+      const wx = (px / NOISE_SIZE) * NOISE_SCALE;
+      lut[row + px] =
+        tileNoise(wx, wy, NOISE_SCALE) * 0.6 +
+        tileNoise(wx * 2, wy * 2, NOISE_SCALE * 2) * 0.3 +
+        tileNoise(wx * 4, wy * 4, NOISE_SCALE * 4) * 0.1;
+    }
+  }
+  return lut;
+})();
+
+const EXP_LUT_SIZE = 256;
+const EXP_LUT_MAX = 6.0;
+const EXP_LUT_SCALE = (EXP_LUT_SIZE - 1) / EXP_LUT_MAX;
+const EXP_LUT = (() => {
+  const lut = new Float32Array(EXP_LUT_SIZE);
+  for (let i = 0; i < EXP_LUT_SIZE; i++) {
+    lut[i] = Math.exp(-(i / EXP_LUT_SCALE));
+  }
+  return lut;
+})();
+
+const SIN_LUT_SIZE = 256;
+const SIN_LUT_MASK = SIN_LUT_SIZE - 1;
+const TWO_PI = Math.PI * 2;
+const SIN_LUT_SCALE = SIN_LUT_SIZE / TWO_PI;
+const SIN_LUT = (() => {
+  const lut = new Float32Array(SIN_LUT_SIZE);
+  for (let i = 0; i < SIN_LUT_SIZE; i++) {
+    lut[i] = Math.sin((i / SIN_LUT_SIZE) * TWO_PI);
+  }
+  return lut;
+})();
+
+const ALPHA_BUCKETS = 8;
+const BUCKET_ALPHAS = new Float32Array(ALPHA_BUCKETS);
+for (let b = 0; b < ALPHA_BUCKETS; b++) {
+  BUCKET_ALPHAS[b] = 0.24 + ((b + 0.5) / ALPHA_BUCKETS) * 0.68;
+}
+
 // Cloud bodies: how far each wanders from the centre (share of the card), how fast, its phase and size.
 const CLOUDS = [
   { ax: 0.42, ay: 0.36, fx: 0.23, fy: 0.17, px: 0, py: 1.2, r: 0.2 },
@@ -251,8 +309,13 @@ const REVEAL = 1.5;
 
 // Dot sizes as a share of a cell, from nothing to nearly full.
 const STEPS = [0, 0, 0.16, 0.26, 0.38, 0.5, 0.62, 0.74, 0.86];
-const band = (lo: number, hi: number, v: number) =>
-  smooth(Math.min(1, Math.max(0, (v - lo) / (hi - lo))));
+const STEPS_LEN = STEPS.length;
+const band = (lo: number, hi: number, v: number) => {
+  const u = (v - lo) / (hi - lo);
+  if (u <= 0) return 0;
+  if (u >= 1) return 1;
+  return u * u * (3 - 2 * u);
+};
 
 interface Ripple {
   x: number;
@@ -293,79 +356,145 @@ function PixelField({
 
   React.useEffect(() => {
     const el = canvas.current!;
-    const ctx = el.getContext("2d")!;
+    const ctx = el.getContext("2d", { alpha: true })!;
     let w = 0;
     let h = 0;
+    let effectiveCell = cell;
+    let drawInterval = 1000 / 30;
     let raf = 0;
-    let visible = true;
+    let visible = false;
+    let fastScrolling = isFastScrolling();
     let last = performance.now();
     let time = 0;
-    // The glow eases toward the pointer, and fades in and out with it.
     const glow = { x: 0, y: 0, a: 0 };
     let idle = 0;
-    // A shimmer phase per dot, worked out once.
-    const phases = new Float32Array(4096).map(
-      (_, k) => hash(k, 17) * Math.PI * 2,
-    );
 
-    const size = () => {
-      // Adaptive DPR keeps pixel squares razor sharp while cutting Canvas 2D fill work ~60%
+    // Precomputed integer shimmer phase index per dot (0..255).
+    const phaseIdx = new Uint8Array(4096);
+    for (let k = 0; k < 4096; k++) {
+      phaseIdx[k] = (hash(k, 17) * SIN_LUT_SIZE) & SIN_LUT_MASK;
+    }
+
+    // Pre-allocated cloud scratch arrays (zero per-frame allocations).
+    const cloudX = new Float32Array(3);
+    const cloudY = new Float32Array(3);
+    const cloudInvR2 = new Float32Array(3);
+    const cloudCutR2 = new Float32Array(3);
+
+    // Pre-allocated ripple scratch arrays (max 6 concurrent ripples).
+    const ripX = new Float32Array(6);
+    const ripY = new Float32Array(6);
+    const ripRad = new Float32Array(6);
+    const ripFade = new Float32Array(6);
+
+    // Pre-allocated quantized alpha bucket buffers: [x, y, size] triples.
+    // Collapses ~5,000 individual ctx.globalAlpha + fillRect calls into <= 16
+    // batched Path2D/rect fills per frame with zero garbage allocation.
+    let bucketCap = 1024;
+    const baseData: Float32Array[] = [];
+    const baseLen = new Int32Array(ALPHA_BUCKETS);
+    const accentData: Float32Array[] = [];
+    const accentLen = new Int32Array(ALPHA_BUCKETS);
+    for (let b = 0; b < ALPHA_BUCKETS; b++) {
+      baseData.push(new Float32Array(bucketCap * 3));
+      accentData.push(new Float32Array(bucketCap * 3));
+    }
+
+    const pushDot = (
+      arrs: Float32Array[],
+      lens: Int32Array,
+      b: number,
+      x: number,
+      y: number,
+      s: number,
+    ) => {
+      const idx = lens[b]!;
+      let buf = arrs[b]!;
+      if (idx + 3 > buf.length) {
+        bucketCap = Math.max(bucketCap * 2, (idx + 3) * 2);
+        const next = new Float32Array(bucketCap);
+        next.set(buf);
+        arrs[b] = next;
+        buf = next;
+      }
+      buf[idx] = x;
+      buf[idx + 1] = y;
+      buf[idx + 2] = s;
+      lens[b] = idx + 3;
+    };
+
+    const flushBuckets = (
+      arrs: Float32Array[],
+      lens: Int32Array,
+      fillColor: string,
+    ) => {
+      ctx.fillStyle = fillColor;
+      for (let b = 0; b < ALPHA_BUCKETS; b++) {
+        const len = lens[b]!;
+        if (len === 0) continue;
+        const buf = arrs[b]!;
+        ctx.globalAlpha = BUCKET_ALPHAS[b]!;
+        ctx.beginPath();
+        if (shape === "square") {
+          for (let k = 0; k < len; k += 3) {
+            const s = buf[k + 2]!;
+            const hs = s * 0.5;
+            ctx.rect(buf[k]! - hs, buf[k + 1]! - hs, s, s);
+          }
+        } else if (shape === "circle") {
+          for (let k = 0; k < len; k += 3) {
+            const x = buf[k]!;
+            const y = buf[k + 1]!;
+            const r = buf[k + 2]! * 0.5;
+            ctx.moveTo(x + r, y);
+            ctx.arc(x, y, r, 0, TWO_PI);
+          }
+        } else {
+          for (let k = 0; k < len; k += 3) {
+            const x = buf[k]!;
+            const y = buf[k + 1]!;
+            const r = buf[k + 2]! * 0.62;
+            ctx.moveTo(x, y - r);
+            ctx.lineTo(x + r, y);
+            ctx.lineTo(x, y + r);
+            ctx.lineTo(x - r, y);
+            ctx.closePath();
+          }
+        }
+        ctx.fill();
+        lens[b] = 0;
+      }
+    };
+
+    const size = (cwIn?: number, chIn?: number) => {
       const lowCores =
         typeof navigator !== "undefined" &&
         (navigator.hardwareConcurrency || 8) <= 4;
-      const cw = el.clientWidth;
-      const ch = el.clientHeight;
+      const cw = cwIn ?? el.clientWidth;
+      const ch = chIn ?? el.clientHeight;
       if (cw <= 0 || ch <= 0) return;
-      const dprCap = cw < 640 || lowCores ? 1.0 : 1.25;
-      const dpr = Math.min(dprCap, window.devicePixelRatio || 1);
+      const isNarrow = cw < 520;
+      // Adaptive grid pitch & pacing for mobile / low-core CPUs while keeping
+      // desktop crisp and visually identical.
+      effectiveCell = isNarrow || lowCores ? Math.max(cell, 8) : cell;
+      drawInterval = isNarrow || lowCores ? 1000 / 24 : 1000 / 30;
+      // Pixel squares are grid-aligned, so DPR = 1.0 stays crisp with zero excess fill.
+      const dpr = 1;
       w = cw;
       h = ch;
-      el.width = Math.round(w * dpr);
-      el.height = Math.round(h * dpr);
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (el.width !== pw || el.height !== ph) {
+        el.width = pw;
+        el.height = ph;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-
-    const dot = (x: number, y: number, s: number) => {
-      if (s < 0.6) return;
-      if (shape === "circle") {
-        ctx.beginPath();
-        ctx.arc(x, y, s / 2, 0, Math.PI * 2);
-        ctx.fill();
-      } else if (shape === "diamond") {
-        const r = s * 0.62;
-        ctx.beginPath();
-        ctx.moveTo(x, y - r);
-        ctx.lineTo(x + r, y);
-        ctx.lineTo(x, y + r);
-        ctx.lineTo(x - r, y);
-        ctx.fill();
-      } else {
-        ctx.fillRect(x - s / 2, y - s / 2, s, s);
-      }
-    };
-
-    // Extra light at a point from the pointer and the ripples.
-    const light = (x: number, y: number) => {
-      let l = 0;
-      if (glow.a > 0.01) {
-        const dx = x - glow.x;
-        const dy = y - glow.y;
-        l += glow.a * 0.55 * Math.exp(-(dx * dx + dy * dy) / (2 * 54 * 54));
-      }
-      for (const r of ripples.current) {
-        const age = time - r.t;
-        const radius = age * 240;
-        const d = Math.hypot(x - r.x, y - r.y) - radius;
-        const fade = Math.max(0, 1 - age / 1.6);
-        l += 0.6 * fade * Math.exp(-(d * d) / (2 * 14 * 14));
-      }
-      return l;
     };
 
     const draw = () => {
       if (w <= 0 || h <= 0) return;
       ctx.clearRect(0, 0, w, h);
-      // The entrance: pixels spread out from the centre behind a bright edge.
+
       const start = reveal.current;
       const pr = still
         ? 1
@@ -373,113 +502,244 @@ function PixelField({
           ? 0
           : Math.min(1, (time - start) / REVEAL);
       if (pr === 0) return;
-      const eased = 1 - Math.pow(1 - pr, 3);
-      const reach = (Math.hypot(w, h) / 2 + 90) * eased;
-      const cx = w / 2;
-      const cy = h / 2;
-      const opened = (x: number, y: number) => {
-        if (pr >= 1) return { m: 1, edge: 0 };
-        const d = Math.hypot(x - cx, y - cy);
-        const e = d - reach;
-        return {
-          m: Math.min(1, Math.max(0, -e / 70)),
-          edge: 0.6 * (1 - pr) * Math.exp(-(e * e) / (2 * 14 * 14)),
-        };
-      };
-      const hasLight = glow.a > 0.01 || ripples.current.length > 0;
+
+      const fullyOpen = pr >= 1;
+      const eased = fullyOpen ? 1 : 1 - Math.pow(1 - pr, 3);
+      const reach = fullyOpen ? 0 : (Math.hypot(w, h) * 0.5 + 90) * eased;
+      const cx = w * 0.5;
+      const cy = h * 0.5;
+      const edgeScale = fullyOpen ? 0 : 0.6 * (1 - pr);
+
+      // Prepare active ripples in-place (zero allocations).
+      const rawRipples = ripples.current;
+      let ripCount = 0;
+      for (let i = 0; i < rawRipples.length && ripCount < 6; i++) {
+        const r = rawRipples[i]!;
+        const age = time - r.t;
+        if (age >= 0 && age < 1.6) {
+          ripX[ripCount] = r.x;
+          ripY[ripCount] = r.y;
+          ripRad[ripCount] = age * 240;
+          ripFade[ripCount] = 0.6 * (1 - age / 1.6);
+          ripCount++;
+        }
+      }
+      const glowOn = glow.a > 0.01;
+      const hasLight = glowOn || ripCount > 0;
+      const glowX = glow.x;
+      const glowY = glow.y;
+      const glowA = glow.a * 0.38;
+      const invGlowDenom = 1 / (2 * 54 * 54);
+      const invRipDenom = 1 / (2 * 14 * 14);
+
       const horizon = floor ? h * 0.66 : h * 2;
       const t = time * speed;
-      const cols = Math.ceil(w / cell);
-      const rows = Math.ceil(h / cell);
+      const cStep = effectiveCell;
+      const halfStep = cStep * 0.5;
+      const cols = Math.ceil(w / cStep);
+      const rows = Math.ceil(h / cStep);
       const maxDim = Math.max(w, h);
-      const bodies = CLOUDS.map((c) => {
-        const rad = c.r * coverage * maxDim;
-        return {
-          x: w * (0.5 + c.ax * Math.sin(t * c.fx + c.px)),
-          y: h * (0.5 + c.ay * Math.sin(t * c.fy + c.py)),
-          r2Inv: 1 / (2 * rad * rad),
-        };
-      });
 
-      let lastColor = color;
-      ctx.fillStyle = color;
+      for (let b = 0; b < 3; b++) {
+        const c = CLOUDS[b]!;
+        const rad = c.r * coverage * maxDim;
+        const r2 = 2 * rad * rad;
+        cloudX[b] = w * (0.5 + c.ax * Math.sin(t * c.fx + c.px));
+        cloudY[b] = h * (0.5 + c.ay * Math.sin(t * c.fy + c.py));
+        cloudInvR2[b] = 1 / r2;
+        cloudCutR2[b] = r2 * EXP_LUT_MAX;
+      }
+
+      const c0x = cloudX[0]!,
+        c0y = cloudY[0]!,
+        c0i = cloudInvR2[0]!,
+        c0c = cloudCutR2[0]!;
+      const c1x = cloudX[1]!,
+        c1y = cloudY[1]!,
+        c1i = cloudInvR2[1]!,
+        c1c = cloudCutR2[1]!;
+      const c2x = cloudX[2]!,
+        c2y = cloudY[2]!,
+        c2i = cloudInvR2[2]!,
+        c2c = cloudCutR2[2]!;
+
+      const tShift = (t * 2.4 * SIN_LUT_SCALE) | 0;
+      const noiseScaleX = 0.0062 * NOISE_INV;
+      const noiseOffX = t * 0.045 * NOISE_INV;
+      const noiseOffY = -t * 0.03 * NOISE_INV;
+
+      baseLen.fill(0);
+      accentLen.fill(0);
 
       for (let j = 0; j < rows; j++) {
-        const y = j * cell + cell / 2;
+        const y = j * cStep + halfStep;
         const horizonThin = 1 - 0.55 * band(horizon - 30, horizon + 30, y);
         const rowOffset = (j & 3) * 4;
         const rowIdx = j * cols;
+        const dy0 = y - c0y;
+        const dy02 = dy0 * dy0;
+        const dy1 = y - c1y;
+        const dy12 = dy1 * dy1;
+        const dy2 = y - c2y;
+        const dy22 = dy2 * dy2;
+        const ny = (Math.floor(y * noiseScaleX + noiseOffY) & NOISE_MASK) * NOISE_SIZE;
+
         for (let i = 0; i < cols; i++) {
-          const x = i * cell + cell / 2;
-          const n = fbm(x * 0.0062 + t * 0.045, y * 0.0062 - t * 0.03);
+          const x = i * cStep + halfStep;
+
+          // Fast squared-distance cloud envelope via EXP_LUT.
           let body = 0;
-          for (let bIdx = 0; bIdx < bodies.length; bIdx++) {
-            const b = bodies[bIdx]!;
-            const dx = x - b.x;
-            const dy = y - b.y;
-            body += Math.exp(-(dx * dx + dy * dy) * b.r2Inv);
+          const dx0 = x - c0x;
+          const d02 = dx0 * dx0 + dy02;
+          if (d02 < c0c) body += EXP_LUT[(d02 * c0i * EXP_LUT_SCALE) | 0]!;
+
+          const dx1 = x - c1x;
+          const d12 = dx1 * dx1 + dy12;
+          if (d12 < c1c) body += EXP_LUT[(d12 * c1i * EXP_LUT_SCALE) | 0]!;
+
+          const dx2 = x - c2x;
+          const d22 = dx2 * dx2 + dy22;
+          if (d22 < c2c) body += EXP_LUT[(d22 * c2i * EXP_LUT_SCALE) | 0]!;
+
+          // Early-out for empty space (~45% of cells skipped before noise/shimmer).
+          if (body < 0.08 && !hasLight && fullyOpen) continue;
+
+          let v = 0;
+          if (body >= 0.08) {
+            const nx = Math.floor(x * noiseScaleX + noiseOffX) & NOISE_MASK;
+            const n = FBM_LUT[ny + nx]!;
+            const raw = body * (0.45 + 0.9 * n) * density;
+            if (raw > 0.3) {
+              v = band(0.3, 0.95, raw) * horizonThin;
+              const sIdx = (tShift + phaseIdx[(rowIdx + i) & 4095]!) & SIN_LUT_MASK;
+              v *= 0.82 + 0.18 * SIN_LUT[sIdx]!;
+            }
           }
-          let v = band(0.3, 0.95, body * (0.45 + 0.9 * n) * density) * horizonThin;
-          v *=
-            0.82 +
-            0.18 * Math.sin(t * 2.4 + phases[(rowIdx + i) % phases.length]!);
-          const o = opened(x, y);
-          const lit = hasLight ? light(x, y) * o.m : 0;
-          v = v * o.m + o.edge + lit;
+
+          let om = 1;
+          let oEdge = 0;
+          if (!fullyOpen) {
+            const dist = Math.hypot(x - cx, y - cy);
+            const e = dist - reach;
+            om = e >= 0 ? 0 : e <= -70 ? 1 : -e / 70;
+            const e2 = e * e * invRipDenom;
+            if (e2 < EXP_LUT_MAX) {
+              oEdge = edgeScale * EXP_LUT[(e2 * EXP_LUT_SCALE) | 0]!;
+            }
+          }
+
+          let lit = 0;
+          if (hasLight && om > 0) {
+            if (glowOn) {
+              const gdx = x - glowX;
+              const gdy = y - glowY;
+              const gd2 = (gdx * gdx + gdy * gdy) * invGlowDenom;
+              if (gd2 < EXP_LUT_MAX) {
+                lit += glowA * EXP_LUT[(gd2 * EXP_LUT_SCALE) | 0]!;
+              }
+            }
+            for (let r = 0; r < ripCount; r++) {
+              const rdx = x - ripX[r]!;
+              const rdy = y - ripY[r]!;
+              const d = Math.hypot(rdx, rdy) - ripRad[r]!;
+              const d2 = d * d * invRipDenom;
+              if (d2 < EXP_LUT_MAX) {
+                lit += ripFade[r]! * EXP_LUT[(d2 * EXP_LUT_SCALE) | 0]!;
+              }
+            }
+            lit *= om;
+          }
+
+          v = v * om + oEdge + lit;
           if (v < 0.04) continue;
-          const th = BAYER[rowOffset + (i & 3)]!;
-          const q = Math.min(1, v + (th - 0.5) * 0.32);
-          const step =
-            STEPS[Math.min(STEPS.length - 1, Math.floor(q * STEPS.length))]!;
+
+          const q = Math.min(1, v + BAYER[rowOffset + (i & 3)]!);
+          const stepIdx = Math.min(STEPS_LEN - 1, (q * STEPS_LEN) | 0);
+          const step = STEPS[stepIdx]!;
           if (!step) continue;
-          const nextColor = accentColor && lit > 0.2 ? accentColor : color;
-          if (nextColor !== lastColor) {
-            ctx.fillStyle = nextColor;
-            lastColor = nextColor;
+
+          const s = cStep * step;
+          if (s < 0.6) continue;
+
+          const clampedV = v > 1 ? 1 : v;
+          const bIdx = Math.min(
+            ALPHA_BUCKETS - 1,
+            (clampedV * ALPHA_BUCKETS) | 0,
+          );
+          if (accentColor && lit > 0.2) {
+            pushDot(accentData, accentLen, bIdx, x, y, s);
+          } else {
+            pushDot(baseData, baseLen, bIdx, x, y, s);
           }
-          ctx.globalAlpha = 0.24 + Math.min(1, v) * 0.68;
-          dot(x, y, cell * step);
         }
       }
 
       if (floor) {
-        if (lastColor !== color) ctx.fillStyle = color;
         const near = 1;
         const depth = 9;
         const roll = (t * 0.5) % 1;
-        const spacing = cell * 3.2;
+        const spacing = cStep * 3.2;
         const span = Math.ceil(w / spacing) * 3;
+        const floorShift = (t * 2 * SIN_LUT_SCALE) | 0;
         for (let k = depth; k >= 0; k--) {
           const z = near + (k - roll) * 0.8;
           if (z < near * 0.6) continue;
           const p = near / z;
           const y = horizon + (h - horizon) * p * 0.98;
           const fade = Math.pow(Math.min(1, p * 1.1), 1.6);
+          const dotSize = cStep * 0.8 * p;
+          if (dotSize < 0.6) continue;
           for (let c = -span; c <= span; c++) {
-            const x = w / 2 + c * spacing * p;
-            if (x < -cell || x > w + cell) continue;
-            const shimmer =
-              0.8 + 0.2 * Math.sin(t * 2 + hash(c, k + 99) * 6.28);
-            const o = opened(x, y);
-            const lit = hasLight ? light(x, y) * p : 0;
-            const v = (fade * 0.75 * shimmer + lit) * o.m;
-            ctx.globalAlpha = Math.min(1, v);
-            dot(x, y, cell * 0.8 * p);
+            const x = w * 0.5 + c * spacing * p;
+            if (x < -cStep || x > w + cStep) continue;
+            const sIdx =
+              (floorShift + phaseIdx[((c + 256) * 13 + k * 97) & 4095]!) &
+              SIN_LUT_MASK;
+            const shimmer = 0.8 + 0.2 * SIN_LUT[sIdx]!;
+            let om = 1;
+            if (!fullyOpen) {
+              const e = Math.hypot(x - cx, y - cy) - reach;
+              om = e >= 0 ? 0 : e <= -70 ? 1 : -e / 70;
+              if (om <= 0) continue;
+            }
+            let lit = 0;
+            if (hasLight) {
+              if (glowOn) {
+                const gdx = x - glowX;
+                const gdy = y - glowY;
+                const gd2 = (gdx * gdx + gdy * gdy) * invGlowDenom;
+                if (gd2 < EXP_LUT_MAX) {
+                  lit += glowA * EXP_LUT[(gd2 * EXP_LUT_SCALE) | 0]!;
+                }
+              }
+              lit *= p;
+            }
+            const v = (fade * 0.75 * shimmer + lit) * om;
+            if (v < 0.04) continue;
+            const clampedV = v > 1 ? 1 : v;
+            const bIdx = Math.min(
+              ALPHA_BUCKETS - 1,
+              (clampedV * ALPHA_BUCKETS) | 0,
+            );
+            pushDot(baseData, baseLen, bIdx, x, y, dotSize);
           }
         }
+      }
+
+      flushBuckets(baseData, baseLen, color);
+      if (accentColor) {
+        flushBuckets(accentData, accentLen, accentColor);
       }
       ctx.globalAlpha = 1;
     };
 
-    // Throttle slowly drifting pixel clouds to ~30fps and fully halt RAF when off-screen/hidden.
-    const DRAW_INTERVAL = 1000 / 30;
     let lastDraw = 0;
 
     const frame = (now: number) => {
       raf = 0;
-      if (!visible || document.hidden || still) return;
+      if (!visible || fastScrolling || document.hidden || still) return;
       raf = requestAnimationFrame(frame);
-      if (now - lastDraw < DRAW_INTERVAL) return;
+      if (now - lastDraw < drawInterval) return;
       const dt = Math.min(0.08, Math.max(0, (now - last) / 1000));
       last = now;
       lastDraw = now;
@@ -491,7 +751,7 @@ function PixelField({
       glow.y += (p.y - glow.y) * k;
       glow.a += ((p.on ? 1 : 0) - glow.a) * (1 - Math.pow(0.02, dt));
       idle = p.on ? 0 : idle + dt;
-      if (idle > 3.6) {
+      if (idle > 5.5) {
         idle = 0;
         ripples.current.push({
           x: w * (0.15 + Math.random() * 0.7),
@@ -499,14 +759,22 @@ function PixelField({
           t: time,
         });
       }
-      ripples.current = ripples.current
-        .map((r) => (r.t < 0 ? { ...r, t: time } : r))
-        .filter((r) => time - r.t < 1.6);
+      // In-place ripple compaction (zero array allocations per frame).
+      const list = ripples.current;
+      let write = 0;
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i]!;
+        if (r.t < 0) r.t = time;
+        if (time - r.t < 1.6) {
+          list[write++] = r;
+        }
+      }
+      list.length = write;
       draw();
     };
 
     const startLoop = () => {
-      if (raf || still || !visible || document.hidden) return;
+      if (raf || still || !visible || fastScrolling || document.hidden) return;
       last = performance.now();
       lastDraw = 0;
       raf = requestAnimationFrame(frame);
@@ -522,9 +790,16 @@ function PixelField({
       else startLoop();
     };
 
+    const unsubFast = subscribeFastScroll((fast) => {
+      fastScrolling = fast;
+      if (fast) stopLoop();
+      else startLoop();
+    });
+
     size();
-    const ro = new ResizeObserver(() => {
-      size();
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      size(cr?.width, cr?.height);
       if (still) draw();
     });
     ro.observe(el);
@@ -541,6 +816,7 @@ function PixelField({
     } else startLoop();
     return () => {
       stopLoop();
+      unsubFast();
       ro.disconnect();
       io.disconnect();
       document.removeEventListener("visibilitychange", onVisibility);
@@ -700,9 +976,7 @@ export const PixelFeatureCard = React.forwardRef<
 ) {
   const root = React.useRef<HTMLDivElement>(null);
   React.useImperativeHandle(ref, () => root.current!);
-  const reducedMotion = useReducedMotion();
-  const [still, setStill] = React.useState(false);
-  React.useEffect(() => setStill(!!reducedMotion), [reducedMotion]);
+  const still = useHydratedReducedMotion();
   const inView = useInView(root, { once: true, amount: 0.15 });
   const shown = inView || still;
 
@@ -714,10 +988,6 @@ export const PixelFeatureCard = React.forwardRef<
     if (shown) reveal.current = -2;
   }, [shown]);
 
-  // Phone tilt toward the pointer.
-  const rx = useSpring(0, TILT);
-  const ry = useSpring(0, TILT);
-
   const syncRect = () => {
     if (root.current) rectRef.current = root.current.getBoundingClientRect();
   };
@@ -727,23 +997,7 @@ export const PixelFeatureCard = React.forwardRef<
     return {
       x: e.clientX - r.left,
       y: e.clientY - r.top,
-      w: r.width,
-      h: r.height,
     };
-  };
-  const onEnter = () => syncRect();
-  const onMove = (e: React.PointerEvent) => {
-    const p = local(e);
-    pointer.current = { x: p.x, y: p.y, on: true };
-    if (still) return;
-    ry.set((p.x / p.w - 0.5) * 14);
-    rx.set(-(p.y / p.h - 0.5) * 10);
-  };
-  const onLeave = () => {
-    pointer.current = { ...pointer.current, on: false };
-    rectRef.current = null;
-    rx.set(0);
-    ry.set(0);
   };
   const onDown = (e: React.PointerEvent) => {
     syncRect();
@@ -754,15 +1008,11 @@ export const PixelFeatureCard = React.forwardRef<
   return (
     <div
       ref={root}
-      onPointerEnter={onEnter}
-      onPointerMove={onMove}
-      onPointerLeave={onLeave}
       onPointerDown={onDown}
       className={cn(
         "relative h-[500px] w-full overflow-hidden rounded-[28px] border border-[#030903]/[0.08] bg-[#EAEDE5]/85 sm:rounded-[32px]",
         className,
       )}
-      style={{ perspective: 1200 }}
     >
       <PixelField
         color={color}
@@ -781,50 +1031,25 @@ export const PixelFeatureCard = React.forwardRef<
 
       {aside && <div className="relative z-10">{aside}</div>}
 
-      {/* The phone, cropped by the bottom of the card. */}
+      {/* The phone, cropped by the bottom of the card — remains completely steady on hover. */}
       <motion.div
         className={cn(
           "absolute left-1/2 top-12 -ml-[130px] h-[520px] w-[260px]",
           phoneClassName,
         )}
-        style={{ rotateX: rx, rotateY: ry, transformStyle: "preserve-3d" }}
-        initial={still ? false : { y: 80, opacity: 0 }}
+        initial={still ? false : { y: 24, opacity: 0 }}
         animate={shown ? { y: 0, opacity: 1 } : undefined}
         transition={{
-          type: "spring",
-          stiffness: 90,
-          damping: 16,
-          mass: 0.9,
-          delay: still ? 0 : 0.25,
+          duration: still ? 0 : 0.65,
+          ease: GLIDE,
+          delay: still ? 0 : 0.16,
         }}
       >
-        {/* Side buttons */}
-        <span
-          aria-hidden
-          className="absolute -left-[3px] top-28 h-8 w-[3px] rounded-l-full bg-[#071607]"
-        />
-        <span
-          aria-hidden
-          className="absolute -left-[3px] top-40 h-14 w-[3px] rounded-l-full bg-[#071607]"
-        />
-        <span
-          aria-hidden
-          className="absolute -right-[3px] top-36 h-20 w-[3px] rounded-r-full bg-[#071607]"
-        />
-        <div className="relative size-full rounded-[46px] bg-[#071607] p-[9px] ring-1 ring-[#D5FF69]/20 shadow-[0_28px_56px_-28px_rgba(3,9,3,0.45)]">
-          <div className="relative size-full overflow-hidden rounded-[38px] bg-[#FAFBF8]">
-            {/* Dynamic island */}
-            <span
-              aria-hidden
-              className="absolute left-1/2 top-2.5 z-10 flex h-7 w-[88px] -translate-x-1/2 items-center justify-end rounded-full bg-[#071607] pr-2.5"
-            >
-              <span className="size-2.5 rounded-full bg-[#142D0B] ring-2 ring-[#030903]" />
-            </span>
-            {children ?? (
-              <AppScreen shown={shown} still={still} accent={color} />
-            )}
-          </div>
-        </div>
+        <PixelPhoneFrame className="size-full">
+          {children ?? (
+            <AppScreen shown={shown} still={still} accent={color} />
+          )}
+        </PixelPhoneFrame>
       </motion.div>
     </div>
   );

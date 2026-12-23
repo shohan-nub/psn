@@ -1,5 +1,3 @@
-"use client";
-
 import { LiquidGlassRing } from "./LiquidGlassRing";
 
 /**
@@ -30,7 +28,7 @@ export function HeroBackground() {
 
       {/* Standalone interactive 3D Liquid Glass Ring sculpture */}
       <div data-hero-ring className="pointer-events-none absolute inset-0 origin-center">
-        <LiquidGlassRing speed={0.34} interactiveStrength={0.72} />
+        <LiquidGlassRing speed={0.3} interactiveStrength={0.44} />
       </div>
     </div>
   );

@@ -25,13 +25,6 @@ export const viewport: Viewport = {
   themeColor: "#030903",
 };
 
-/**
- * Runs before first paint: flags the document so GSAP-revealed elements start
- * hidden (no flash of un-animated content). Skipped for reduced-motion users,
- * and if JS is disabled everything simply renders visible.
- */
-const motionFlagScript = `try{if(!window.matchMedia('(prefers-reduced-motion: reduce)').matches){document.documentElement.classList.add('js-motion')}}catch(e){}`;
-
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
@@ -39,9 +32,6 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       className={`${spaceGrotesk.variable} ${playfairDisplay.variable} h-full antialiased`}
       suppressHydrationWarning
     >
-      <head>
-        <script dangerouslySetInnerHTML={{ __html: motionFlagScript }} />
-      </head>
       <body className="min-h-full flex flex-col">{children}</body>
     </html>
   );

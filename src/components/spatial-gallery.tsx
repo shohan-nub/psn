@@ -17,9 +17,14 @@
 
 import * as React from "react";
 import { type ClassValue, clsx } from "clsx";
-import gsap from "gsap";
-import { AnimatePresence, motion, useInView, useReducedMotion } from "motion/react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import {
+  isFastScrolling,
+  nudgeWebGLQueue,
+  scheduleWebGLInit,
+  subscribeFastScroll,
+} from "@/lib/webgl";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -206,66 +211,78 @@ float topSpec=smoothstep(.15,.95,vUv.y+(1.-vUv.x)*.35);
 c=mix(c,uRim,rimBand*uRimStrength*(.45+.55*topSpec));
 float al=m*uAlpha*(1.-uFog);gl_FragColor=vec4(c*al,al);}`;
 
-// Column major 4x4 matrices: just what the camera needs.
+// In-place column-major 4x4 matrix math (zero per-frame Float32Array allocations).
 type M4 = Float32Array;
-const mul = (a: M4, b: M4) => {
-  const o = new Float32Array(16);
-  for (let c = 0; c < 4; c++)
+const mulInto = (o: M4, a: M4, b: M4) => {
+  for (let c = 0; c < 4; c++) {
+    const c4 = c * 4;
+    const b0 = b[c4]!;
+    const b1 = b[c4 + 1]!;
+    const b2 = b[c4 + 2]!;
+    const b3 = b[c4 + 3]!;
     for (let r = 0; r < 4; r++) {
-      let s = 0;
-      for (let k = 0; k < 4; k++) s += a[k * 4 + r]! * b[c * 4 + k]!;
-      o[c * 4 + r] = s;
+      o[c4 + r] =
+        a[r]! * b0 +
+        a[4 + r]! * b1 +
+        a[8 + r]! * b2 +
+        a[12 + r]! * b3;
     }
-  return o;
+  }
 };
-const perspective = (aspect: number, near: number, far: number) => {
+const setPerspective = (o: M4, aspect: number, near: number, far: number) => {
   const f = 1 / Math.tan(FOV / 2);
-  return new Float32Array([
-    f / aspect,
-    0,
-    0,
-    0,
-    0,
-    f,
-    0,
-    0,
-    0,
-    0,
-    (far + near) / (near - far),
-    -1,
-    0,
-    0,
-    (2 * far * near) / (near - far),
-    0,
-  ]);
+  o.fill(0);
+  o[0] = f / aspect;
+  o[5] = f;
+  o[10] = (far + near) / (near - far);
+  o[11] = -1;
+  o[14] = (2 * far * near) / (near - far);
 };
-const rotX = (a: number) => {
+const setRotX = (o: M4, a: number) => {
   const c = Math.cos(a);
   const s = Math.sin(a);
-  return new Float32Array([1, 0, 0, 0, 0, c, s, 0, 0, -s, c, 0, 0, 0, 0, 1]);
+  o.fill(0);
+  o[0] = 1;
+  o[5] = c;
+  o[6] = s;
+  o[9] = -s;
+  o[10] = c;
+  o[15] = 1;
 };
-const rotY = (a: number) => {
+const setRotY = (o: M4, a: number) => {
   const c = Math.cos(a);
   const s = Math.sin(a);
-  return new Float32Array([c, 0, -s, 0, 0, 1, 0, 0, s, 0, c, 0, 0, 0, 0, 1]);
+  o.fill(0);
+  o[0] = c;
+  o[2] = -s;
+  o[5] = 1;
+  o[8] = s;
+  o[10] = c;
+  o[15] = 1;
 };
-const translate = (x: number, y: number, z: number) =>
-  new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]);
+const setTranslate = (o: M4, x: number, y: number, z: number) => {
+  o.fill(0);
+  o[0] = 1;
+  o[5] = 1;
+  o[10] = 1;
+  o[12] = x;
+  o[13] = y;
+  o[14] = z;
+  o[15] = 1;
+};
 
 /** A steady pseudo random number for plane `i`. */
 const hash = (i: number) => {
   const x = Math.sin(i * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
 };
-const norm = (v: number[]) => {
-  const l = Math.hypot(v[0]!, v[1]!, v[2]!) || 1;
-  return [v[0]! / l, v[1]! / l, v[2]! / l];
-};
-const cross = (a: number[], b: number[]) => [
-  a[1]! * b[2]! - a[2]! * b[1]!,
-  a[2]! * b[0]! - a[0]! * b[2]!,
-  a[0]! * b[1]! - a[1]! * b[0]!,
-];
+const MAX_PLANES = 160;
+const HASH_R = new Float32Array(MAX_PLANES);
+const HASH_ROLL = new Float32Array(MAX_PLANES);
+for (let i = 0; i < MAX_PLANES; i++) {
+  HASH_R[i] = hash(i);
+  HASH_ROLL[i] = hash(i + 17) - 0.5;
+}
 const smooth = (e0: number, e1: number, x: number) => {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -318,7 +335,14 @@ export const SpatialGallery = React.forwardRef<
   const root = React.useRef<HTMLDivElement>(null);
   React.useImperativeHandle(ref, () => root.current!);
   const canvas = React.useRef<HTMLCanvasElement>(null);
-  const visible = useInView(root, { amount: 0.05 });
+  // Zero-re-render visibility & fast-scroll refs so rapid scroll crossings
+  // never trigger React reconciliations or rAF teardown churn.
+  const visibleRef = React.useRef(false);
+  const initNearRef = React.useRef(false);
+  const pausedRef = React.useRef(paused);
+  pausedRef.current = paused;
+  const fastScrollRef = React.useRef(false);
+  const syncLoopRef = React.useRef<(() => void) | null>(null);
   const [epoch, setEpoch] = React.useState(0);
   const [hovered, setHovered] = React.useState<number | null>(null);
   const [moved, setMoved] = React.useState(false);
@@ -462,484 +486,766 @@ export const SpatialGallery = React.forwardRef<
     };
   }, [push, interactive]);
 
-  // The renderer. Rebuilt when the items change or a lost context comes back.
+  // Ref-based IntersectionObservers: zero React state churn during rapid scroll.
+  // `initNearRef` allows quiet idle WebGL warm-up within 160px of the viewport,
+  // while `visibleRef` strictly runs the rAF loop only while actually on screen.
+  React.useEffect(() => {
+    const node = root.current;
+    if (!node || typeof IntersectionObserver === "undefined") {
+      visibleRef.current = true;
+      initNearRef.current = true;
+      nudgeWebGLQueue();
+      syncLoopRef.current?.();
+      return;
+    }
+
+    const ioVisible = new IntersectionObserver(
+      ([entry]) => {
+        const next = !!entry?.isIntersecting;
+        if (visibleRef.current === next) return;
+        visibleRef.current = next;
+        if (next) nudgeWebGLQueue();
+        syncLoopRef.current?.();
+      },
+      { threshold: 0.01 },
+    );
+    const ioNear = new IntersectionObserver(
+      ([entry]) => {
+        const next = !!entry?.isIntersecting;
+        if (initNearRef.current === next) return;
+        initNearRef.current = next;
+        if (next) nudgeWebGLQueue();
+      },
+      { rootMargin: "160px 0px", threshold: 0.01 },
+    );
+
+    ioVisible.observe(node);
+    ioNear.observe(node);
+    return () => {
+      ioVisible.disconnect();
+      ioNear.disconnect();
+    };
+  }, []);
+
+  // Hold the current rendered frame steady during high-velocity scroll flicks
+  // and resume smoothly from the exact same tunnel phase on settle.
+  React.useEffect(() => {
+    fastScrollRef.current = isFastScrolling();
+    return subscribeFastScroll((fast) => {
+      fastScrollRef.current = fast;
+      syncLoopRef.current?.();
+    });
+  }, []);
+
+  React.useEffect(() => {
+    pausedRef.current = paused;
+    syncLoopRef.current?.();
+  }, [paused]);
+
+  // The renderer. WebGL context creation is decoupled from module import and
+  // scheduled sequentially on an idle slice (never during active/rapid scroll).
   React.useEffect(() => {
     const el = canvas.current;
     const host = root.current;
     if (!el || !host) return;
-    const gl = el.getContext("webgl", {
-      antialias: true,
-      premultipliedAlpha: true,
-      alpha: true,
-    });
-    if (!gl) return;
-    let lost = false;
+
     let disposed = false;
-    const onLost = (e: Event) => {
-      e.preventDefault();
-      lost = true;
-    };
-    const onRestored = () => setEpoch((n) => n + 1);
-    el.addEventListener("webglcontextlost", onLost);
-    el.addEventListener("webglcontextrestored", onRestored);
+    let cleanupWebGL: (() => void) | null = null;
+    el.style.opacity = "0";
 
-    const compile = (type: number, src: string) => {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      return s;
-    };
-    const prog = gl.createProgram()!;
-    const vs = compile(gl.VERTEX_SHADER, VERTEX);
-    const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-    gl.attachShader(prog, vs);
-    gl.attachShader(prog, fs);
-    gl.linkProgram(prog);
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    gl.useProgram(prog);
-    const quadBuf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
-      gl.STATIC_DRAW,
-    );
-    const loc = gl.getAttribLocation(prog, "a");
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    const U = Object.fromEntries(
-      [
-        "uPV",
-        "uPos",
-        "uRight",
-        "uUp",
-        "uSize",
-        "uTex",
-        "uReady",
-        "uCrop",
-        "uAspect",
-        "uRadius",
-        "uAA",
-        "uAlpha",
-        "uFog",
-        "uBlank",
-        "uRim",
-        "uRimStrength",
-      ].map((n) => [n, gl.getUniformLocation(prog, n)]),
-    ) as Record<string, WebGLUniformLocation | null>;
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.clearColor(0, 0, 0, 0);
-    gl.uniform1i(U.uTex!, 0);
+    const initWebGL = () => {
+      if (disposed) return;
+      // Fragment shader already computes analytical SDF anti-aliasing on every
+      // rounded plane edge (smoothstep(-uAA, uAA, sd)), and back-to-front JS
+      // sorting removes any need for depth/stencil buffers or expensive 4x MSAA.
+      const gl = el.getContext("webgl", {
+        antialias: false,
+        premultipliedAlpha: true,
+        alpha: true,
+        depth: false,
+        stencil: false,
+        powerPreference: "high-performance",
+      });
+      if (!gl) return;
+      let lost = false;
+      let revealed = false;
+      const onLost = (e: Event) => {
+        e.preventDefault();
+        lost = true;
+      };
+      const onRestored = () => setEpoch((n) => n + 1);
+      el.addEventListener("webglcontextlost", onLost);
+      el.addEventListener("webglcontextrestored", onRestored);
 
-    // Cache element dimensions via ResizeObserver so frame() never forces layout reads.
-    let cssW = el.clientWidth;
-    let cssH = el.clientHeight;
-    let glW = 1;
-    let glH = 1;
-    let dpr = 1;
-    const syncSize = () => {
-      cssW = el.clientWidth;
-      cssH = el.clientHeight;
-      if (cssW <= 0 || cssH <= 0) return;
-      const dprCap = cssW < 768 ? 1.0 : 1.5;
-      dpr = Math.min(dprCap, window.devicePixelRatio || 1);
-      glW = Math.max(1, Math.round(cssW * dpr));
-      glH = Math.max(1, Math.round(cssH * dpr));
-      if (el.width !== glW || el.height !== glH) {
-        el.width = glW;
-        el.height = glH;
+      const compile = (type: number, src: string) => {
+        const s = gl.createShader(type)!;
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return s;
+      };
+      const parallelExt = gl.getExtension("KHR_parallel_shader_compile") as
+        | { COMPLETION_STATUS_KHR: number }
+        | null;
+      const prog = gl.createProgram()!;
+      const vs = compile(gl.VERTEX_SHADER, VERTEX);
+      const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      let readyToDraw = !parallelExt;
+      let pollRaf = 0;
+      let quadBuf: WebGLBuffer | null = null;
+      let U: Record<string, WebGLUniformLocation | null> = {};
+
+      const bindProgramResources = () => {
+        if (lost || disposed) return;
+        gl.useProgram(prog);
+        quadBuf = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, quadBuf);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-0.5, -0.5, 0.5, -0.5, -0.5, 0.5, 0.5, 0.5]),
+          gl.STATIC_DRAW,
+        );
+        const loc = gl.getAttribLocation(prog, "a");
+        gl.enableVertexAttribArray(loc);
+        gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+        U = Object.fromEntries(
+          [
+            "uPV",
+            "uPos",
+            "uRight",
+            "uUp",
+            "uSize",
+            "uTex",
+            "uReady",
+            "uCrop",
+            "uAspect",
+            "uRadius",
+            "uAA",
+            "uAlpha",
+            "uFog",
+            "uBlank",
+            "uRim",
+            "uRimStrength",
+          ].map((n) => [n, gl.getUniformLocation(prog, n)]),
+        ) as Record<string, WebGLUniformLocation | null>;
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.clearColor(0, 0, 0, 0);
+        gl.uniform1i(U.uTex!, 0);
+        readyToDraw = true;
+      };
+
+      if (!parallelExt) {
+        bindProgramResources();
+      } else {
+        const poll = () => {
+          pollRaf = 0;
+          if (lost || disposed) return;
+          if (gl.getProgramParameter(prog, parallelExt.COMPLETION_STATUS_KHR)) {
+            bindProgramResources();
+            frameRef.current?.(0, 16);
+            syncLoopRef.current?.();
+          } else {
+            pollRaf = requestAnimationFrame(poll);
+          }
+        };
+        pollRaf = requestAnimationFrame(poll);
       }
-      gl.viewport(0, 0, glW, glH);
-    };
-    syncSize();
-    const ro = new ResizeObserver(syncSize);
-    ro.observe(el);
 
-    const makeTex = () => {
-      const tex = gl.createTexture()!;
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(
-        gl.TEXTURE_2D,
-        0,
-        gl.RGBA,
-        1,
-        1,
-        0,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        new Uint8Array([12, 30, 12, 255]),
-      );
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      return tex;
-    };
-    const upload = (t: Tex, src: TexImageSource, w: number, h: number) => {
-      gl.bindTexture(gl.TEXTURE_2D, t.tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-      t.ready = true;
-      t.aspect = w / h;
-    };
-
-    // One texture per item (an image, or a video's poster), loaded as it arrives.
-    const list = itemsRef.current;
-    const texes: Tex[] = list.map((it) => {
-      const t: Tex = { tex: makeTex(), ready: false, aspect: 1.4, shown: 0 };
-      const first = it.type === "video" ? it.poster : it.src;
-      if (first) {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.decoding = "async";
-        img.onload = () =>
-          !lost && !disposed && upload(t, img, img.naturalWidth, img.naturalHeight);
-        img.src = first;
-      }
-      return t;
-    });
-
-    // One video element for interactive galleries only (zero idle decoder cost otherwise).
-    const useVideo = params.current.interactive;
-    const video = useVideo ? document.createElement("video") : null;
-    if (video) {
-      video.muted = true;
-      video.loop = true;
-      video.playsInline = true;
-      video.crossOrigin = "anonymous";
-      video.preload = "none";
-    }
-    const live: Tex = { tex: makeTex(), ready: false, aspect: 1.4, shown: 0 };
-    let fresh = false;
-    let lastTime = -1;
-    const hasRvfc =
-      !!video && typeof video.requestVideoFrameCallback === "function";
-    const onVideoFrame = () => {
-      if (!video) return;
-      fresh = true;
-      video.requestVideoFrameCallback(onVideoFrame);
-    };
-    if (video && hasRvfc) video.requestVideoFrameCallback(onVideoFrame);
-    let playing: number | null = null;
-    let release = 0;
-    const playVideo = (i: number | null) => {
-      if (!video) return;
-      const it = i === null ? null : list[i];
-      if (it?.type === "video") {
-        window.clearTimeout(release);
-        if (playing !== i) {
-          playing = i;
-          live.ready = false;
-          fresh = false;
-          lastTime = -1;
-          video.src = it.src;
-          void video.play().catch(() => {});
+      // Cache element dimensions via ResizeObserver contentRect (zero layout reads).
+      let cssW = el.clientWidth;
+      let cssH = el.clientHeight;
+      let glW = 1;
+      let glH = 1;
+      let dpr = 1;
+      const lowCores =
+        typeof navigator !== "undefined" &&
+        (navigator.hardwareConcurrency || 8) <= 4;
+      const syncSize = (wIn?: number, hIn?: number) => {
+        cssW = wIn ?? el.clientWidth;
+        cssH = hIn ?? el.clientHeight;
+        if (cssW <= 0 || cssH <= 0) return;
+        const dprCap = cssW < 768 || lowCores ? 1.0 : 1.25;
+        dpr = Math.min(dprCap, window.devicePixelRatio || 1);
+        glW = Math.max(1, Math.round(cssW * dpr));
+        glH = Math.max(1, Math.round(cssH * dpr));
+        if (el.width !== glW || el.height !== glH) {
+          el.width = glW;
+          el.height = glH;
         }
-      } else if (playing !== null) {
+        gl.viewport(0, 0, glW, glH);
+      };
+      syncSize();
+      const ro = new ResizeObserver((entries) => {
+        const cr = entries[0]?.contentRect;
+        syncSize(cr?.width, cr?.height);
+      });
+      ro.observe(el);
+
+      const makeTex = () => {
+        const tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(
+          gl.TEXTURE_2D,
+          0,
+          gl.RGBA,
+          1,
+          1,
+          0,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          new Uint8Array([12, 30, 12, 255]),
+        );
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        return tex;
+      };
+      const upload = (t: Tex, src: TexImageSource, w: number, h: number) => {
+        gl.bindTexture(gl.TEXTURE_2D, t.tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        t.ready = true;
+        t.aspect = w / h;
+      };
+
+      // One texture per item (an image, or a video's poster), loaded as it arrives.
+      const list = itemsRef.current;
+      const texes: Tex[] = list.map((it) => {
+        const t: Tex = { tex: makeTex(), ready: false, aspect: 1.4, shown: 0 };
+        const first = it.type === "video" ? it.poster : it.src;
+        if (first) {
+          const img = new Image();
+          img.crossOrigin = "anonymous";
+          img.decoding = "async";
+          img.onload = () =>
+            !lost && !disposed && upload(t, img, img.naturalWidth, img.naturalHeight);
+          img.src = first;
+        }
+        return t;
+      });
+
+      // One video element for interactive galleries only (zero idle decoder cost otherwise).
+      const useVideo = params.current.interactive;
+      const video = useVideo ? document.createElement("video") : null;
+      if (video) {
+        video.muted = true;
+        video.loop = true;
+        video.playsInline = true;
+        video.crossOrigin = "anonymous";
+        video.preload = "none";
+      }
+      const live: Tex = { tex: makeTex(), ready: false, aspect: 1.4, shown: 0 };
+      let fresh = false;
+      let lastTime = -1;
+      const hasRvfc =
+        !!video && typeof video.requestVideoFrameCallback === "function";
+      const onVideoFrame = () => {
+        if (!video) return;
+        fresh = true;
+        video.requestVideoFrameCallback(onVideoFrame);
+      };
+      if (video && hasRvfc) video.requestVideoFrameCallback(onVideoFrame);
+      let playing: number | null = null;
+      let release = 0;
+      const playVideo = (i: number | null) => {
+        if (!video) return;
+        const it = i === null ? null : list[i];
+        if (it?.type === "video") {
+          window.clearTimeout(release);
+          if (playing !== i) {
+            playing = i;
+            live.ready = false;
+            fresh = false;
+            lastTime = -1;
+            video.src = it.src;
+            void video.play().catch(() => {});
+          }
+        } else if (playing !== null) {
+          window.clearTimeout(release);
+          release = window.setTimeout(() => {
+            video.pause();
+            video.removeAttribute("src");
+            video.load();
+            playing = null;
+            live.ready = false;
+          }, 400);
+        }
+      };
+
+      const hover = new Float32Array(MAX_PLANES);
+      let picked: number | null = null;
+      let videoMix = 0;
+      let videoPlane: number | null = null;
+      let lastTheme: "dark" | "ash" | null = null;
+
+      // Pre-allocated scratch matrices & flat SoA plane buffers (zero per-frame GC).
+      const mProj = new Float32Array(16);
+      const mRotX = new Float32Array(16);
+      const mRotY = new Float32Array(16);
+      const mTrans = new Float32Array(16);
+      const mTmp = new Float32Array(16);
+      const mView = new Float32Array(16);
+      const mPV = new Float32Array(16);
+
+      const pIndex = new Int32Array(MAX_PLANES);
+      const pD = new Float32Array(MAX_PLANES);
+      const pPos = new Float32Array(MAX_PLANES * 3);
+      const pRight = new Float32Array(MAX_PLANES * 3);
+      const pUp = new Float32Array(MAX_PLANES * 3);
+      const pSw = new Float32Array(MAX_PLANES);
+      const pSh = new Float32Array(MAX_PLANES);
+      const pItem = new Int32Array(MAX_PLANES);
+      const pAlpha = new Float32Array(MAX_PLANES);
+      const pFog = new Float32Array(MAX_PLANES);
+      const pPx = new Float32Array(MAX_PLANES);
+      const pOrder = new Int32Array(MAX_PLANES);
+      const fScale = 1 / Math.tan(FOV / 2);
+
+      const frame = (time: number, deltaMs: number) => {
+        if (lost || !readyToDraw || cssW <= 0 || cssH <= 0) return;
+        const p = params.current;
+        const dt = Math.min(0.05, Math.max(0, deltaMs / 1000));
+        const m = motionState.current;
+        const ptr = pointer.current;
+
+        // Travel: auto move plus whatever the inputs added, easing out.
+        if (!p.still) {
+          m.T += ((p.autoMove ? p.speed * 1.6 : 0) + m.V) * dt;
+          m.V *= Math.exp(-dt * 2.4);
+        }
+        // Parallax: the camera leans toward the pointer only when interactive.
+        const lean = p.still || !p.interactive ? 0 : p.parallax;
+        const k = 1 - Math.exp(-dt * 4);
+        ptr.px += ((ptr.inside ? ptr.x : 0) * lean - ptr.px) * k;
+        ptr.py += ((ptr.inside ? ptr.y : 0) * lean - ptr.py) * k;
+
+        const aspect = glW / glH;
+        const baseN = Math.max(8, Math.min(MAX_PLANES, Math.round(p.count)));
+        // Adaptive plane density on mobile / low-core GPUs while keeping the
+        // complete spiral depth on capable desktop displays.
+        const n =
+          cssW < 768
+            ? Math.min(baseN, 64)
+            : lowCores
+              ? Math.min(baseN, 80)
+              : baseN;
+        const span = n * p.spacing;
+        setPerspective(mProj, aspect, 0.05, span + 10);
+        setRotX(mRotX, ptr.py * 0.07);
+        setRotY(mRotY, ptr.px * 0.1);
+        setTranslate(mTrans, -ptr.px * 0.8, ptr.py * 0.55, 0);
+        mulInto(mTmp, mRotX, mRotY);
+        mulInto(mView, mTmp, mTrans);
+        mulInto(mPV, mProj, mView);
+
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.uniformMatrix4fv(U.uPV!, false, mPV);
+        if (lastTheme !== p.theme) {
+          lastTheme = p.theme;
+          if (p.theme === "ash") {
+            gl.uniform3f(U.uBlank!, 0.918, 0.929, 0.898);
+            gl.uniform3f(U.uRim!, 0.718, 1.0, 0.0);
+          } else {
+            gl.uniform3f(U.uBlank!, 0.047, 0.118, 0.047);
+            gl.uniform3f(U.uRim!, 0.835, 1.0, 0.412);
+          }
+        }
+
+        const rx = p.radius * Math.max(1, Math.min(1.6, aspect * 0.75));
+        const ry = rx;
+        const useFunnel = p.facing === "funnel" && p.funnel > 0;
+        const funnelB = p.funnel * 0.85;
+        const invFunnelB = 1 - funnelB;
+        const useRoll = p.roll > 0;
+        const listLen = list.length;
+
+        let activeCount = 0;
+        for (let i = 0; i < n; i++) {
+          let d = (i * p.spacing - m.T) % span;
+          if (d < 0) d += span;
+          const alpha = smooth(span, span * 0.82, d) * smooth(0, 1, d);
+          if (alpha < 0.015) continue;
+          const fogv = p.fog * smooth(span * 0.2, span, d);
+          // Skip practically invisible fully-fogged far planes.
+          if (alpha * (1 - fogv) < 0.012) continue;
+
+          const item = i % listLen;
+          const theta =
+            i * 2.39996 + (p.spiral ? p.twist * (d * 0.75 + m.T * 0.18) : 0);
+          const r = p.core + (1 - p.core) * HASH_R[i]!;
+          const c = Math.cos(theta);
+          const s = Math.sin(theta);
+
+          let rightX = 1,
+            rightY = 0,
+            rightZ = 0;
+          let upX = 0,
+            upY = 1,
+            upZ = 0;
+
+          if (useFunnel) {
+            const inX = -c * ry;
+            const inY = -s * rx;
+            const inLen = Math.hypot(inX, inY) || 1;
+            const nInX = inX / inLen;
+            const nInY = inY / inLen;
+
+            const tanX = -s * rx;
+            const tanY = c * ry;
+            const tanLen = Math.hypot(tanX, tanY) || 1;
+            const nTanX = tanX / tanLen;
+            const nTanY = tanY / tanLen;
+
+            let nrmX = nInX * funnelB;
+            let nrmY = nInY * funnelB;
+            let nrmZ = invFunnelB;
+            const nrmLen = Math.hypot(nrmX, nrmY, nrmZ) || 1;
+            nrmX /= nrmLen;
+            nrmY /= nrmLen;
+            nrmZ /= nrmLen;
+
+            let rtX = invFunnelB + nTanX * funnelB;
+            let rtY = nTanY * funnelB;
+            const rtLen = Math.hypot(rtX, rtY) || 1;
+            rtX /= rtLen;
+            rtY /= rtLen;
+
+            // up = norm(cross(nrm, rt)) where rtZ = 0
+            upX = -nrmZ * rtY;
+            upY = nrmZ * rtX;
+            upZ = nrmX * rtY - nrmY * rtX;
+            const upLen = Math.hypot(upX, upY, upZ) || 1;
+            upX /= upLen;
+            upY /= upLen;
+            upZ /= upLen;
+
+            // right = norm(cross(up, nrm))
+            rightX = upY * nrmZ - upZ * nrmY;
+            rightY = upZ * nrmX - upX * nrmZ;
+            rightZ = upX * nrmY - upY * nrmX;
+            const rLen = Math.hypot(rightX, rightY, rightZ) || 1;
+            rightX /= rLen;
+            rightY /= rLen;
+            rightZ /= rLen;
+          }
+
+          if (useRoll) {
+            const phi = HASH_ROLL[i]! * 1.8 * p.roll;
+            const cr = Math.cos(phi);
+            const sr = Math.sin(phi);
+            const r2X = rightX * cr + upX * sr;
+            const r2Y = rightY * cr + upY * sr;
+            const r2Z = rightZ * cr + upZ * sr;
+            upX = upX * cr - rightX * sr;
+            upY = upY * cr - rightY * sr;
+            upZ = upZ * cr - rightZ * sr;
+            rightX = r2X;
+            rightY = r2Y;
+            rightZ = r2Z;
+          }
+
+          const tex = texes[item]!;
+          const a = Math.max(0.7, Math.min(1.6, tex.aspect));
+          const sqrtA = Math.sqrt(a);
+          const grow = 1 + 0.07 * hover[i]!;
+          const idx = activeCount++;
+          const idx3 = idx * 3;
+          pIndex[idx] = i;
+          pD[idx] = d;
+          pPos[idx3] = c * rx * r;
+          pPos[idx3 + 1] = s * ry * r;
+          pPos[idx3 + 2] = -(NEAR + d);
+          pRight[idx3] = rightX;
+          pRight[idx3 + 1] = rightY;
+          pRight[idx3 + 2] = rightZ;
+          pUp[idx3] = upX;
+          pUp[idx3 + 1] = upY;
+          pUp[idx3 + 2] = upZ;
+          pSw[idx] = p.size * sqrtA * grow;
+          pSh[idx] = (p.size / sqrtA) * grow;
+          pItem[idx] = item;
+          pAlpha[idx] = alpha;
+          pFog[idx] = fogv;
+          pOrder[idx] = idx;
+        }
+
+        // Insertion sort back-to-front on flat pOrder indices (zero allocations,
+        // O(n) on nearly-sorted depth order).
+        for (let i = 1; i < activeCount; i++) {
+          const keyIdx = pOrder[i]!;
+          const keyD = pD[keyIdx]!;
+          let j = i - 1;
+          while (j >= 0 && pD[pOrder[j]!]! < keyD) {
+            pOrder[j + 1] = pOrder[j]!;
+            j--;
+          }
+          pOrder[j + 1] = keyIdx;
+        }
+
+        // Hover hit-testing & video polling run strictly for interactive galleries
+        if (p.interactive) {
+          const project = (vx: number, vy: number, vz: number) => {
+            const x = mPV[0]! * vx + mPV[4]! * vy + mPV[8]! * vz + mPV[12]!;
+            const y = mPV[1]! * vx + mPV[5]! * vy + mPV[9]! * vz + mPV[13]!;
+            const wv = mPV[3]! * vx + mPV[7]! * vy + mPV[11]! * vz + mPV[15]!;
+            return [
+              ((x / wv) * 0.5 + 0.5) * cssW,
+              (1 - ((y / wv) * 0.5 + 0.5)) * cssH,
+              wv,
+            ];
+          };
+          let hit: number | null = null;
+          const mx = ((ptr.x + 1) / 2) * cssW;
+          const my = ((1 - ptr.y) / 2) * cssH;
+          for (let oi = 0; oi < activeCount; oi++) {
+            const slot = pOrder[oi]!;
+            const s3 = slot * 3;
+            const sw = pSw[slot]!;
+            const sh = pSh[slot]!;
+            const px = pPos[s3]!,
+              py = pPos[s3 + 1]!,
+              pz = pPos[s3 + 2]!;
+            const rxv = pRight[s3]! * sw,
+              ryv = pRight[s3 + 1]! * sw,
+              rzv = pRight[s3 + 2]! * sw;
+            const uxv = pUp[s3]! * sh,
+              uyv = pUp[s3 + 1]! * sh,
+              uzv = pUp[s3 + 2]! * sh;
+            const q = [
+              project(px - 0.5 * rxv - 0.5 * uxv, py - 0.5 * ryv - 0.5 * uyv, pz - 0.5 * rzv - 0.5 * uzv),
+              project(px + 0.5 * rxv - 0.5 * uxv, py + 0.5 * ryv - 0.5 * uyv, pz + 0.5 * rzv - 0.5 * uzv),
+              project(px + 0.5 * rxv + 0.5 * uxv, py + 0.5 * ryv + 0.5 * uyv, pz + 0.5 * rzv + 0.5 * uzv),
+              project(px - 0.5 * rxv + 0.5 * uxv, py - 0.5 * ryv + 0.5 * uyv, pz - 0.5 * rzv + 0.5 * uzv),
+            ];
+            pPx[slot] = Math.abs(q[3]![1]! - q[0]![1]!);
+            if (
+              !ptr.inside ||
+              ptr.dragging ||
+              q.some((c) => c[2]! <= 0) ||
+              pAlpha[slot]! < 0.5
+            )
+              continue;
+            let sign = 0;
+            let inside = true;
+            for (let e = 0; e < 4; e++) {
+              const a = q[e]!;
+              const b = q[(e + 1) % 4]!;
+              const cr =
+                (b[0]! - a[0]!) * (my - a[1]!) - (b[1]! - a[1]!) * (mx - a[0]!);
+              const sgn = Math.sign(cr);
+              if (sgn === 0) continue;
+              if (sign === 0) sign = sgn;
+              else if (sgn !== sign) {
+                inside = false;
+                break;
+              }
+            }
+            if (inside) hit = pIndex[slot]!;
+          }
+          for (let i = 0; i < n; i++)
+            hover[i]! +=
+              ((i === hit ? 1 : 0) - hover[i]!) *
+              (p.still ? 1 : 1 - Math.exp(-dt * 10));
+          if (hit !== picked) {
+            picked = hit;
+            const item = hit === null ? null : hit % listLen;
+            pick.current = item;
+            setHovered(item);
+            playVideo(item);
+            host.style.cursor =
+              item !== null && list[item]?.href ? "pointer" : p.drag ? "grab" : "";
+          }
+
+          if (video && playing !== null && video.readyState >= 2 && video.videoWidth) {
+            const changed = hasRvfc ? fresh : video.currentTime !== lastTime;
+            if (changed || !live.ready) {
+              upload(live, video, video.videoWidth, video.videoHeight);
+              fresh = false;
+              lastTime = video.currentTime;
+            }
+          }
+          const wantVideo =
+            picked !== null && playing === picked % listLen && live.ready;
+          if (wantVideo) videoPlane = picked;
+          videoMix +=
+            ((wantVideo ? 1 : 0) - videoMix) *
+            (p.still ? 1 : 1 - Math.exp(-dt * 9));
+          if (videoMix < 0.01 && !wantVideo) videoPlane = null;
+        }
+
+        // Images fade in over the blank plane as they arrive, instead of popping.
+        for (let tIdx = 0; tIdx < texes.length; tIdx++) {
+          const t = texes[tIdx]!;
+          if (t.ready && t.shown < 1)
+            t.shown = p.still ? 1 : Math.min(1, t.shown + dt * 4);
+        }
+
+        let boundTex: WebGLTexture | null = null;
+        const baseRim = p.theme === "ash" ? 0.09 : 0.18;
+        const hoverRim = p.theme === "ash" ? 0.25 : 0.34;
+        const halfGlH = glH * 0.5;
+        gl.uniform1f(U.uRadius!, p.corner);
+
+        for (let oi = 0; oi < activeCount; oi++) {
+          const slot = pOrder[oi]!;
+          const s3 = slot * 3;
+          const sw = pSw[slot]!;
+          const sh = pSh[slot]!;
+          const a = sw / sh;
+          const tex = texes[pItem[slot]!]!;
+          const ta = tex.aspect;
+          const approxPx = p.interactive
+            ? pPx[slot]! || 100
+            : (sh * fScale * halfGlH) / Math.max(0.4, -pPos[s3 + 2]!);
+          if (boundTex !== tex.tex) {
+            gl.bindTexture(gl.TEXTURE_2D, tex.tex);
+            boundTex = tex.tex;
+          }
+          gl.uniform3f(U.uPos!, pPos[s3]!, pPos[s3 + 1]!, pPos[s3 + 2]!);
+          gl.uniform3f(U.uRight!, pRight[s3]!, pRight[s3 + 1]!, pRight[s3 + 2]!);
+          gl.uniform3f(U.uUp!, pUp[s3]!, pUp[s3 + 1]!, pUp[s3 + 2]!);
+          gl.uniform2f(U.uSize!, sw, sh);
+          const ts = tex.shown;
+          gl.uniform1f(U.uReady!, ts * ts * (3 - 2 * ts));
+          gl.uniform2f(U.uCrop!, ta > a ? a / ta : 1, ta > a ? 1 : ta / a);
+          gl.uniform1f(U.uAspect!, a);
+          gl.uniform1f(
+            U.uAA!,
+            1.5 / Math.max(4, p.interactive ? approxPx * dpr : approxPx),
+          );
+          gl.uniform1f(U.uAlpha!, pAlpha[slot]!);
+          gl.uniform1f(U.uFog!, pFog[slot]!);
+          gl.uniform1f(U.uRimStrength!, baseRim + hoverRim * hover[pIndex[slot]!]!);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+          if (
+            p.interactive &&
+            pIndex[slot] === videoPlane &&
+            videoMix > 0.01 &&
+            live.ready
+          ) {
+            const va = live.aspect;
+            gl.bindTexture(gl.TEXTURE_2D, live.tex);
+            boundTex = live.tex;
+            gl.uniform1f(U.uReady!, 1);
+            gl.uniform2f(U.uCrop!, va > a ? a / va : 1, va > a ? 1 : va / a);
+            gl.uniform1f(U.uAlpha!, pAlpha[slot]! * videoMix);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          }
+        }
+        if (!revealed) {
+          revealed = true;
+          el.style.opacity = "1";
+        }
+        void time;
+      };
+
+      // Draw once now if already linked; otherwise poll() triggers first frame.
+      frameRef.current = frame;
+      if (readyToDraw) {
+        frame(0, 16);
+        syncLoopRef.current?.();
+      }
+
+      cleanupWebGL = () => {
+        if (pollRaf) cancelAnimationFrame(pollRaf);
+        frameRef.current = null;
+        ro.disconnect();
+        el.removeEventListener("webglcontextlost", onLost);
+        el.removeEventListener("webglcontextrestored", onRestored);
         window.clearTimeout(release);
-        release = window.setTimeout(() => {
+        if (video) {
           video.pause();
           video.removeAttribute("src");
           video.load();
-          playing = null;
-          live.ready = false;
-        }, 400);
-      }
+        }
+        if (!lost) {
+          texes.forEach((t) => gl.deleteTexture(t.tex));
+          gl.deleteTexture(live.tex);
+          if (quadBuf) gl.deleteBuffer(quadBuf);
+          gl.deleteProgram(prog);
+        }
+      };
     };
 
-    const hover = new Float32Array(160);
-    let picked: number | null = null;
-    let videoMix = 0;
-    let videoPlane: number | null = null;
+    const cancelQueued = scheduleWebGLInit({
+      priority: 1,
+      deferWhileScrolling: true,
+      requireVisible: true,
+      maxWaitWhileVisibleMs: 1650,
+      isVisible: () => initNearRef.current || visibleRef.current,
+      onInit: initWebGL,
+    });
 
-    const frame = (time: number, deltaMs: number) => {
-      if (lost || cssW <= 0 || cssH <= 0) return;
-      const p = params.current;
-      const dt = Math.min(0.05, Math.max(0, deltaMs / 1000));
-      const m = motionState.current;
-      const ptr = pointer.current;
-
-      // Travel: auto move plus whatever the inputs added, easing out.
-      if (!p.still) {
-        m.T += ((p.autoMove ? p.speed * 1.6 : 0) + m.V) * dt;
-        m.V *= Math.exp(-dt * 2.4);
-      }
-      // Parallax: the camera leans toward the pointer only when interactive.
-      const lean = p.still || !p.interactive ? 0 : p.parallax;
-      const k = 1 - Math.exp(-dt * 4);
-      ptr.px += ((ptr.inside ? ptr.x : 0) * lean - ptr.px) * k;
-      ptr.py += ((ptr.inside ? ptr.y : 0) * lean - ptr.py) * k;
-
-      const aspect = glW / glH;
-      const n = Math.max(8, Math.min(160, Math.round(p.count)));
-      const span = n * p.spacing;
-      const proj = perspective(aspect, 0.05, span + 10);
-      const view = mul(
-        mul(rotX(ptr.py * 0.07), rotY(ptr.px * 0.1)),
-        translate(-ptr.px * 0.8, ptr.py * 0.55, 0),
-      );
-      const pv = mul(proj, view);
-
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.uniformMatrix4fv(U.uPV!, false, pv);
-      if (p.theme === "ash") {
-        // Soft ash placeholder matching #EAEDE5 and delicate sage-lime glass rim
-        gl.uniform3f(U.uBlank!, 0.918, 0.929, 0.898);
-        gl.uniform3f(U.uRim!, 0.718, 1.0, 0.0);
-      } else {
-        // Dark forest-green blank surface while textures stream in, plus subtle
-        // PSN light-lime glass rim reflection (leaves interior photography untouched).
-        gl.uniform3f(U.uBlank!, 0.047, 0.118, 0.047);
-        gl.uniform3f(U.uRim!, 0.835, 1.0, 0.412);
-      }
-
-      // Lay out every plane: ring position, depth (wrapping both ways), facing.
-      // A true circle, a little larger on wide views so the wall still frames them.
-      const rx = p.radius * Math.max(1, Math.min(1.6, aspect * 0.75));
-      const ry = rx;
-      const planes: {
-        i: number;
-        d: number;
-        pos: number[];
-        right: number[];
-        up: number[];
-        sw: number;
-        sh: number;
-        tex: Tex;
-        item: number;
-        alpha: number;
-        fogv: number;
-      }[] = [];
-      for (let i = 0; i < n; i++) {
-        let d = (i * p.spacing - m.T) % span;
-        if (d < 0) d += span;
-        const item = i % list.length;
-        const theta =
-          i * 2.39996 + (p.spiral ? p.twist * (d * 0.75 + m.T * 0.18) : 0);
-        const r = p.core + (1 - p.core) * hash(i);
-        const c = Math.cos(theta);
-        const s = Math.sin(theta);
-        const pos = [c * rx * r, s * ry * r, -(NEAR + d)];
-        let right = [1, 0, 0];
-        let up = [0, 1, 0];
-        if (p.facing === "funnel" && p.funnel > 0) {
-          const b = p.funnel * 0.85;
-          const inward = norm([-c * ry, -s * rx, 0]);
-          // The plane's right edge follows the ring, so it turns smoothly
-          // with the tunnel as it circles.
-          const tangent = norm([-s * rx, c * ry, 0]);
-          const nrm = norm([inward[0]! * b, inward[1]! * b, 1 - b]);
-          const rt = norm([1 - b + tangent[0]! * b, tangent[1]! * b, 0]);
-          up = norm(cross(nrm, rt));
-          right = norm(cross(up, nrm));
-        }
-        // Each plane gets its own tilt in its plane, so the images sit at varied angles.
-        if (p.roll > 0) {
-          const phi = (hash(i + 17) - 0.5) * 1.8 * p.roll;
-          const cr = Math.cos(phi);
-          const sr = Math.sin(phi);
-          const r2 = [
-            right[0]! * cr + up[0]! * sr,
-            right[1]! * cr + up[1]! * sr,
-            right[2]! * cr + up[2]! * sr,
-          ];
-          up = [
-            up[0]! * cr - right[0]! * sr,
-            up[1]! * cr - right[1]! * sr,
-            up[2]! * cr - right[2]! * sr,
-          ];
-          right = r2;
-        }
-        // Size always follows the image (or poster), so a video starting on
-        // hover never resizes the plane; the shader crops the video to fit.
-        const tex = texes[item]!;
-        const a = Math.max(0.7, Math.min(1.6, tex.aspect));
-        const grow = 1 + 0.07 * hover[i]!;
-        const sw = p.size * Math.sqrt(a) * grow;
-        const sh = (p.size / Math.sqrt(a)) * grow;
-        const alpha = smooth(span, span * 0.82, d) * smooth(0, 1, d);
-        if (alpha < 0.005) continue;
-        planes.push({
-          i,
-          d,
-          pos,
-          right,
-          up,
-          sw,
-          sh,
-          tex,
-          item,
-          alpha,
-          fogv: p.fog * smooth(span * 0.2, span, d),
-        });
-      }
-      planes.sort((a, b) => b.d - a.d);
-
-      // Hover hit-testing & video polling run strictly for interactive galleries
-      if (p.interactive) {
-        const project = (v: number[]) => {
-          const x = pv[0]! * v[0]! + pv[4]! * v[1]! + pv[8]! * v[2]! + pv[12]!;
-          const y = pv[1]! * v[0]! + pv[5]! * v[1]! + pv[9]! * v[2]! + pv[13]!;
-          const wv = pv[3]! * v[0]! + pv[7]! * v[1]! + pv[11]! * v[2]! + pv[15]!;
-          return [
-            ((x / wv) * 0.5 + 0.5) * cssW,
-            (1 - ((y / wv) * 0.5 + 0.5)) * cssH,
-            wv,
-          ];
-        };
-        const corner = (pl: (typeof planes)[number], sx: number, sy: number) =>
-          project([
-            pl.pos[0]! + pl.right[0]! * sx * pl.sw + pl.up[0]! * sy * pl.sh,
-            pl.pos[1]! + pl.right[1]! * sx * pl.sw + pl.up[1]! * sy * pl.sh,
-            pl.pos[2]! + pl.right[2]! * sx * pl.sw + pl.up[2]! * sy * pl.sh,
-          ]);
-        let hit: number | null = null;
-        const mx = ((ptr.x + 1) / 2) * cssW;
-        const my = ((1 - ptr.y) / 2) * cssH;
-        for (const pl of planes) {
-          const q = [
-            corner(pl, -0.5, -0.5),
-            corner(pl, 0.5, -0.5),
-            corner(pl, 0.5, 0.5),
-            corner(pl, -0.5, 0.5),
-          ];
-          (pl as { px?: number }).px = Math.abs(q[3]![1]! - q[0]![1]!);
-          if (
-            !ptr.inside ||
-            ptr.dragging ||
-            q.some((c) => c[2]! <= 0) ||
-            pl.alpha < 0.5
-          )
-            continue;
-          let sign = 0;
-          let inside = true;
-          for (let e = 0; e < 4; e++) {
-            const a = q[e]!;
-            const b = q[(e + 1) % 4]!;
-            const cr =
-              (b[0]! - a[0]!) * (my - a[1]!) - (b[1]! - a[1]!) * (mx - a[0]!);
-            const sgn = Math.sign(cr);
-            if (sgn === 0) continue;
-            if (sign === 0) sign = sgn;
-            else if (sgn !== sign) {
-              inside = false;
-              break;
-            }
-          }
-          if (inside) hit = pl.i;
-        }
-        for (let i = 0; i < n; i++)
-          hover[i]! +=
-            ((i === hit ? 1 : 0) - hover[i]!) *
-            (p.still ? 1 : 1 - Math.exp(-dt * 10));
-        if (hit !== picked) {
-          picked = hit;
-          const item = hit === null ? null : hit % list.length;
-          pick.current = item;
-          setHovered(item);
-          playVideo(item);
-          host.style.cursor =
-            item !== null && list[item]?.href ? "pointer" : p.drag ? "grab" : "";
-        }
-
-        if (video && playing !== null && video.readyState >= 2 && video.videoWidth) {
-          const changed = hasRvfc ? fresh : video.currentTime !== lastTime;
-          if (changed || !live.ready) {
-            upload(live, video, video.videoWidth, video.videoHeight);
-            fresh = false;
-            lastTime = video.currentTime;
-          }
-        }
-        const wantVideo =
-          picked !== null && playing === picked % list.length && live.ready;
-        if (wantVideo) videoPlane = picked;
-        videoMix +=
-          ((wantVideo ? 1 : 0) - videoMix) *
-          (p.still ? 1 : 1 - Math.exp(-dt * 9));
-        if (videoMix < 0.01 && !wantVideo) videoPlane = null;
-      }
-
-      const fScale = 1 / Math.tan(FOV / 2);
-      // Images fade in over the blank plane as they arrive, instead of popping.
-      for (const t of texes)
-        if (t.ready && t.shown < 1)
-          t.shown = p.still ? 1 : Math.min(1, t.shown + dt * 4);
-
-      for (const pl of planes) {
-        const a = pl.sw / pl.sh;
-        const ta = pl.tex.aspect;
-        const approxPx = p.interactive
-          ? ((pl as { px?: number }).px ?? 100)
-          : (pl.sh * fScale * glH * 0.5) / Math.max(0.4, -pl.pos[2]!);
-        gl.bindTexture(gl.TEXTURE_2D, pl.tex.tex);
-        gl.uniform3fv(U.uPos!, pl.pos);
-        gl.uniform3fv(U.uRight!, pl.right);
-        gl.uniform3fv(U.uUp!, pl.up);
-        gl.uniform2f(U.uSize!, pl.sw, pl.sh);
-        gl.uniform1f(
-          U.uReady!,
-          pl.tex.shown * pl.tex.shown * (3 - 2 * pl.tex.shown),
-        );
-        gl.uniform2f(U.uCrop!, ta > a ? a / ta : 1, ta > a ? 1 : ta / a);
-        gl.uniform1f(U.uAspect!, a);
-        gl.uniform1f(U.uRadius!, p.corner);
-        gl.uniform1f(
-          U.uAA!,
-          1.5 / Math.max(4, p.interactive ? approxPx * dpr : approxPx),
-        );
-        gl.uniform1f(U.uAlpha!, pl.alpha);
-        gl.uniform1f(U.uFog!, pl.fogv);
-        gl.uniform1f(
-          U.uRimStrength!,
-          p.theme === "ash" ? 0.09 + 0.25 * hover[pl.i]! : 0.18 + 0.34 * hover[pl.i]!,
-        );
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        if (p.interactive && pl.i === videoPlane && videoMix > 0.01 && live.ready) {
-          const va = live.aspect;
-          gl.bindTexture(gl.TEXTURE_2D, live.tex);
-          gl.uniform1f(U.uReady!, 1);
-          gl.uniform2f(U.uCrop!, va > a ? a / va : 1, va > a ? 1 : va / a);
-          gl.uniform1f(U.uAlpha!, pl.alpha * videoMix);
-          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-        }
-      }
-      void time;
-    };
-
-    // Draw once now; the ticker below keeps it moving while it is on screen.
-    frame(0, 16);
-    frameRef.current = frame;
     return () => {
       disposed = true;
-      frameRef.current = null;
-      ro.disconnect();
-      el.removeEventListener("webglcontextlost", onLost);
-      el.removeEventListener("webglcontextrestored", onRestored);
-      window.clearTimeout(release);
-      if (video) {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-      }
-      if (!lost) {
-        texes.forEach((t) => gl.deleteTexture(t.tex));
-        gl.deleteTexture(live.tex);
-        if (quadBuf) gl.deleteBuffer(quadBuf);
-        gl.deleteProgram(prog);
-      }
+      cancelQueued();
+      cleanupWebGL?.();
     };
   }, [itemsKey, epoch]);
 
-  // Run on the GSAP ticker only while on screen, unpaused, and while the tab is open.
+  // Self-contained RAF loop (zero GSAP dependency, zero React re-renders on
+  // visibility/fast-scroll changes): pauses cleanly offscreen, during rapid
+  // scroll flicks, behind the solid title veil, or in a hidden tab.
   React.useEffect(() => {
-    if (!visible || paused) return;
-    const tick = (t: number, d: number) => {
-      if (!document.hidden) frameRef.current?.(t, d);
+    let rafId = 0;
+    let last = performance.now();
+    let lastDraw = 0;
+    const lowCores =
+      typeof navigator !== "undefined" &&
+      (navigator.hardwareConcurrency || 8) <= 4;
+
+    const canRun = () =>
+      !!frameRef.current &&
+      visibleRef.current &&
+      !pausedRef.current &&
+      !fastScrollRef.current &&
+      !document.hidden;
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (!canRun()) return;
+      rafId = requestAnimationFrame(tick);
+      const isNarrow = window.innerWidth < 768;
+      const minInterval = isNarrow || lowCores ? 1000 / 32 : 0;
+      if (minInterval > 0 && now - lastDraw < minInterval) return;
+      const deltaMs = now - last;
+      last = now;
+      lastDraw = now;
+      frameRef.current?.(now / 1000, deltaMs);
     };
-    gsap.ticker.add(tick);
-    return () => gsap.ticker.remove(tick);
-  }, [visible, paused]);
+
+    const start = () => {
+      if (rafId || !canRun()) return;
+      last = performance.now();
+      lastDraw = 0;
+      rafId = requestAnimationFrame(tick);
+    };
+    const stop = () => {
+      if (!rafId) return;
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    };
+    const sync = () => {
+      if (canRun()) start();
+      else stop();
+    };
+    const onVis = () => sync();
+
+    syncLoopRef.current = sync;
+    document.addEventListener("visibilitychange", onVis);
+    sync();
+    return () => {
+      stop();
+      syncLoopRef.current = null;
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, []);
 
   const toLocal = (e: React.PointerEvent) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -1074,7 +1380,7 @@ export const SpatialGallery = React.forwardRef<
       <canvas
         ref={canvas}
         aria-hidden
-        className="absolute inset-0 -z-10 size-full"
+        className="absolute inset-0 -z-10 size-full transition-opacity duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
       />
 
       {children}

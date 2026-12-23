@@ -2,6 +2,11 @@
 
 import { useEffect, useRef } from "react";
 import { cn } from "@/lib/cn";
+import {
+  isFastScrolling,
+  subscribeFastScroll,
+  subscribeScrollTick,
+} from "@/lib/webgl";
 
 export interface LiquidGlassRingProps {
   className?: string;
@@ -119,17 +124,17 @@ float mapGlass(vec3 p, float tubeScale) {
     }
   }
 
-  // Smooth organic harmonic morphing with restrained interactive elasticity
+  // Smooth organic harmonic morphing with calm, restrained interactive elasticity
   float R = 0.985
     + 0.028 * sin(3.0 * theta + 0.65 + uPhaseA.x)
     + 0.022 * cos(2.0 * theta - 0.85 - uPhaseA.y)
     + 0.012 * sin(4.0 * theta + 1.40 + uPhaseA.z)
-    + prox * (0.026 + 0.016 * clamp(velAlong, -1.0, 1.0));
+    + prox * (0.014 + 0.008 * clamp(velAlong, -1.0, 1.0));
 
   float zWave =
     0.058 * sin(2.0 * theta + 0.42 - uPhaseA.w)
     + 0.028 * cos(3.0 * theta - 0.92 + uPhaseB.x)
-    + prox * 0.038;
+    + prox * 0.020;
 
   vec2 c = vec2(length(ps.xy) - R, ps.z - zWave);
 
@@ -139,7 +144,7 @@ float mapGlass(vec3 p, float tubeScale) {
     + 0.42 * sin(2.0 * theta - 0.35 + uPhaseB.y)
     + 0.18 * cos(3.0 * theta + 0.80 - uPhaseB.z)
     + uTwistBase
-    + prox * (0.20 + 0.16 * clamp(velTangent, -1.0, 1.0));
+    + prox * (0.10 + 0.07 * clamp(velTangent, -1.0, 1.0));
 
   vec2 tc = rot2d(twist) * c;
 
@@ -147,7 +152,7 @@ float mapGlass(vec3 p, float tubeScale) {
     0.86
     + 0.18 * sin(3.0 * theta - 0.45 + uPhaseB.w)
     + 0.10 * cos(2.0 * theta + 1.15 - uPhaseB.z)
-    + prox * 0.08;
+    + prox * 0.04;
 
   float ts = swell * tubeScale;
   vec2 off = vec2(0.052, 0.018) * ts;
@@ -161,13 +166,16 @@ float mapGlass(vec3 p, float tubeScale) {
 
 vec3 calcNormal(vec3 p, float tubeScale) {
   const float e = 0.0012;
-  vec2 k = vec2(1.0, -1.0);
-  return normalize(
-    k.xyy * mapGlass(p + k.xyy * e, tubeScale) +
-    k.yyx * mapGlass(p + k.yyx * e, tubeScale) +
-    k.yxy * mapGlass(p + k.yxy * e, tubeScale) +
-    k.xxx * mapGlass(p + k.xxx * e, tubeScale)
-  );
+  vec3 n = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 k = i == 0 ? vec3(1.0, -1.0, -1.0)
+           : i == 1 ? vec3(-1.0, -1.0, 1.0)
+           : i == 2 ? vec3(-1.0, 1.0, -1.0)
+                    : vec3(1.0, 1.0, 1.0);
+    n += k * mapGlass(p + k * e, tubeScale);
+    if (uResolution.x < 0.0) break;
+  }
+  return normalize(n);
 }
 
 /* ================================================================== */
@@ -202,14 +210,14 @@ vec3 evalStudioEnv(vec3 dir) {
     smoothstep(0.28, 0.06, abs(box3Az)) *
     smoothstep(0.20, 0.04, abs(box3El));
 
-  // Dynamic cursor-steered key reflection
+  // Dynamic cursor-steered key reflection (restrained for calm glass poise)
   float ptrReflect = uInteract > 0.001
     ? pow(max(dot(d, uLptr), 0.0), 22.0) * uInteract
     : 0.0;
 
   vec3 pureWhite = vec3(0.98, 1.0, 0.98);
   env += pureWhite * (softbox1 * 2.75 + softbox2 * 2.05 + softbox3 * 1.55);
-  env += mix(pureWhite, L_LIGHT_LIME, 0.25) * ptrReflect * 1.45;
+  env += mix(pureWhite, L_LIGHT_LIME, 0.25) * ptrReflect * 0.85;
 
   // Controlled forest-green & lime environmental reflection bands
   float greenCardA =
@@ -294,7 +302,7 @@ void main() {
       break;
     }
     dist += d;
-    if (dist > tMax) break;
+    if (dist > tMax || uResolution.x < 0.0) break;
   }
 
   float pxSize = (minDistAt / 2.42) * (2.0 / max(ringBasis, 1.0));
@@ -347,7 +355,7 @@ void main() {
     prevThick = thick;
     thick += max(dIn, 0.013);
     p2 = p1 + rdIn * thick;
-    if (thick > 0.92) break;
+    if (thick > 0.92 || uResolution.x < 0.0) break;
   }
 
   vec3 N2 = calcNormal(p2, tubeScale);
@@ -397,7 +405,7 @@ void main() {
   float spBack = pow(max(dot(N2in, normalize(uL1 - rdIn)), 0.0), 160.0) * (1.0 - fresnel);
 
   vec3 crispGlints =
-    vec3(1.0, 1.0, 0.99) * (sp1 * 4.8 + sp2 * 3.0 + sp3 * 2.0 + spPtr * 2.2)
+    vec3(1.0, 1.0, 0.99) * (sp1 * 4.8 + sp2 * 3.0 + sp3 * 2.0 + spPtr * 1.25)
     + mix(vec3(1.0), L_LIGHT_LIME, 0.35) * (spBack * 1.25);
 
   float transmittance = (1.0 - fresnel * 0.92) * (1.0 - backFresnel * 0.62) * exp(-thick * 0.95);
@@ -416,48 +424,34 @@ void main() {
 }
 `;
 
-function compileShader(
-  gl: WebGLRenderingContext,
-  type: number,
-  source: string,
-): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    console.error("LiquidGlassRing shader compile error:", gl.getShaderInfoLog(shader));
-    gl.deleteShader(shader);
-    return null;
-  }
-  return shader;
-}
-
-function createProgram(gl: WebGLRenderingContext): WebGLProgram | null {
-  const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER);
-  const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER);
-  if (!vs || !fs) {
+/**
+ * Initiates shader compilation and program linking WITHOUT calling synchronous
+ * `getShaderParameter(COMPILE_STATUS)` or `getProgramParameter(LINK_STATUS)` on
+ * the critical path, allowing ANGLE / GPU drivers to compile in parallel on a
+ * background thread without stalling the main thread.
+ */
+function beginProgramLink(gl: WebGLRenderingContext): {
+  program: WebGLProgram;
+  vs: WebGLShader;
+  fs: WebGLShader;
+} | null {
+  const vs = gl.createShader(gl.VERTEX_SHADER);
+  const fs = gl.createShader(gl.FRAGMENT_SHADER);
+  const program = gl.createProgram();
+  if (!vs || !fs || !program) {
     if (vs) gl.deleteShader(vs);
     if (fs) gl.deleteShader(fs);
+    if (program) gl.deleteProgram(program);
     return null;
   }
-  const program = gl.createProgram();
-  if (!program) {
-    gl.deleteShader(vs);
-    gl.deleteShader(fs);
-    return null;
-  }
+  gl.shaderSource(vs, VERTEX_SHADER);
+  gl.compileShader(vs);
+  gl.shaderSource(fs, FRAGMENT_SHADER);
+  gl.compileShader(fs);
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);
-  gl.deleteShader(vs);
-  gl.deleteShader(fs);
-  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-    console.error("LiquidGlassRing program link error:", gl.getProgramInfoLog(program));
-    gl.deleteProgram(program);
-    return null;
-  }
-  return program;
+  return { program, vs, fs };
 }
 
 function normalize3(x: number, y: number, z: number): [number, number, number] {
@@ -476,22 +470,14 @@ export function LiquidGlassRing({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const glOpts: WebGLContextAttributes = {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-      depth: false,
-      stencil: false,
-      preserveDrawingBuffer: false,
-      powerPreference: "high-performance",
-    };
-
-    const gl =
-      (canvas.getContext("webgl2", glOpts) as WebGLRenderingContext | null) ||
-      canvas.getContext("webgl", glOpts);
-    if (!gl) return;
-
+    let disposed = false;
+    let bootTimer = 0;
+    let bootRaf = 0;
+    let pollRaf = 0;
+    let gl: WebGLRenderingContext | null = null;
     let program: WebGLProgram | null = null;
+    let pendingVs: WebGLShader | null = null;
+    let pendingFs: WebGLShader | null = null;
     let buffer: WebGLBuffer | null = null;
     let uResolution: WebGLUniformLocation | null = null;
     let uPointer: WebGLUniformLocation | null = null;
@@ -514,17 +500,284 @@ export function LiquidGlassRing({
     let uCausticCenter: WebGLUniformLocation | null = null;
     let uPtrScaled: WebGLUniformLocation | null = null;
 
-    const initGL = () => {
-      program = createProgram(gl);
-      if (!program) return false;
+    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
+    let reducedMotion = motionMq.matches;
+    let programReady = false;
 
-      buffer = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-        gl.STATIC_DRAW,
-      );
+    let width = 1;
+    let height = 1;
+    let resDirty = true;
+    let idleInterval = 0;
+    let lastDrawNow = 0;
+    let isVisible = true;
+    let fastScrolling = isFastScrolling();
+    let rafId = 0;
+    let elapsed = 0;
+    let lastNow = performance.now();
+
+    const ptrTarget = { x: 0, y: 0 };
+    const ptrCurr = { x: 0, y: 0 };
+    const ringPtrTarget = { x: 0, y: 0 };
+    const ringPtrCurr = { x: 0, y: 0 };
+    const velCurr = { x: 0, y: 0 };
+    let interactTarget = 0;
+    let interactCurr = 0;
+    let pendingClientX = 0;
+    let pendingClientY = 0;
+    let hasPendingPointer = false;
+
+    let rectLeft = 0;
+    let rectTop = 0;
+    let rectW = 0;
+    let rectH = 0;
+    let ringBasisCached = 1;
+    let centerYCached = 0.468;
+    let rectDirty = true;
+
+    const updateDerivedLayout = (wCss: number, hCss: number) => {
+      rectW = wCss;
+      rectH = hCss;
+      if (rectW > 0 && rectH > 0) {
+        const aspect = rectW / rectH;
+        centerYCached = aspect < 0.85 ? 0.474 : 0.468;
+        ringBasisCached =
+          aspect >= 1.0
+            ? Math.min(rectH * 0.83, rectW * 0.66)
+            : Math.min(rectH * 0.72, rectW * 0.9);
+      }
+    };
+
+    const syncCachedRect = () => {
+      const rect = canvas.getBoundingClientRect();
+      rectLeft = rect.left;
+      rectTop = rect.top;
+      updateDerivedLayout(rect.width, rect.height);
+      rectDirty = false;
+    };
+
+    const applyPendingPointer = () => {
+      if (!hasPendingPointer) return;
+      hasPendingPointer = false;
+      if (reducedMotion || interactiveStrength <= 0 || !isVisible) return;
+      if (rectDirty) syncCachedRect();
+      if (rectW <= 0 || rectH <= 0) return;
+
+      const relX = (pendingClientX - rectLeft) / rectW;
+      const relY = (pendingClientY - rectTop) / rectH;
+
+      ptrTarget.x = Math.max(-0.5, Math.min(0.5, relX - 0.5)) * interactiveStrength;
+      ptrTarget.y = Math.max(-0.5, Math.min(0.5, 0.5 - relY)) * interactiveStrength;
+
+      const glX = pendingClientX - rectLeft;
+      const glY = rectH - (pendingClientY - rectTop);
+      const halfBasis = Math.max(ringBasisCached * 0.5, 1);
+      const rx = (glX - 0.5 * rectW) / halfBasis;
+      const ry = (glY - centerYCached * rectH) / halfBasis;
+      ringPtrTarget.x = Math.max(-1.6, Math.min(1.6, rx));
+      ringPtrTarget.y = Math.max(-1.6, Math.min(1.6, ry));
+
+      interactTarget = Math.min(1, interactiveStrength);
+    };
+
+    const queuePointer = (clientX: number, clientY: number) => {
+      if (reducedMotion || interactiveStrength <= 0 || !isVisible) return;
+      pendingClientX = clientX;
+      pendingClientY = clientY;
+      hasPendingPointer = true;
+    };
+
+    const releaseInteraction = () => {
+      hasPendingPointer = false;
+      ptrTarget.x = 0;
+      ptrTarget.y = 0;
+      ringPtrTarget.x = 0;
+      ringPtrTarget.y = 0;
+      interactTarget = 0;
+    };
+
+    const resize = (cwIn?: number, chIn?: number) => {
+      if (cwIn !== undefined && chIn !== undefined) {
+        updateDerivedLayout(cwIn, chIn);
+        rectDirty = true;
+      } else {
+        syncCachedRect();
+      }
+      if (!gl || rectW === 0 || rectH === 0) return;
+      const lowCores =
+        typeof navigator !== "undefined" &&
+        (navigator.hardwareConcurrency || 8) <= 4;
+      const isNarrow = rectW < 768;
+      // Full 60fps & crisp resolution on capable desktop; adaptive DPR and
+      // calm 40fps idle pacing on mobile/low-core (snaps to 60fps on touch).
+      const dprCap = isNarrow ? 0.85 : lowCores ? 1.0 : 1.2;
+      idleInterval = isNarrow || lowCores ? 1000 / 40 : 0;
+      const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+      width = Math.max(1, Math.round(rectW * dpr));
+      height = Math.max(1, Math.round(rectH * dpr));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      gl.viewport(0, 0, width, height);
+      resDirty = true;
+    };
+
+    const drawFrame = () => {
+      if (!gl || !program || !programReady || gl.isContextLost()) return;
+      const t = elapsed + 10.6;
+      const px = ptrCurr.x;
+      const py = ptrCurr.y;
+      const inter = interactCurr < 0.0005 ? 0 : interactCurr;
+
+      const roX = px * 0.085;
+      const roY = py * 0.065;
+      const roZ = 3.25 - 0.02 * inter;
+      const fwd = normalize3(-roX, -roY, -roZ);
+      const right = normalize3(-fwd[2], 0, fwd[0]);
+      const upX = right[1] * fwd[2] - right[2] * fwd[1];
+      const upY = right[2] * fwd[0] - right[0] * fwd[2];
+      const upZ = right[0] * fwd[1] - right[1] * fwd[0];
+
+      const driftX = 0.005 * Math.cos(t * 0.27) + px * 0.024;
+      const driftY = 0.012 * Math.sin(t * 0.37) + py * 0.02;
+      const tiltY = px * 0.095 + 0.03 * Math.sin(t * 0.22);
+      const tiltX = -py * 0.085 + 0.024 * Math.cos(t * 0.18);
+
+      const glideA = Math.sin(t * 0.22) * 0.13 + px * 0.14;
+      const glideB = Math.cos(t * 0.18) * 0.11 + py * 0.12;
+      const l1 = normalize3(-0.46 + Math.sin(t * 0.19) * 0.06 + px * 0.14, 0.76 + py * 0.09, 0.46);
+      const l2 = normalize3(0.74 - px * 0.1, 0.22 + Math.cos(t * 0.16) * 0.06 + py * 0.1, 0.62);
+      const lptr = inter > 0 ? normalize3(px * 0.95, py * 0.85, 0.84) : ([0, 0, 1] as const);
+
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      if (resDirty) {
+        gl.useProgram(program);
+        gl.uniform2f(uResolution, width, height);
+        resDirty = false;
+      }
+      gl.uniform2f(uPointer, px, py);
+      gl.uniform2f(uRingPtr, ringPtrCurr.x, ringPtrCurr.y);
+      gl.uniform2f(uVelocity, velCurr.x, velCurr.y);
+      gl.uniform1f(uInteract, inter);
+      gl.uniform3f(uCamRo, roX, roY, roZ);
+      gl.uniform3f(uCamFwd, fwd[0], fwd[1], fwd[2]);
+      gl.uniform3f(uCamRight, right[0], right[1], right[2]);
+      gl.uniform3f(uCamUp, upX, upY, upZ);
+      gl.uniform2f(uDrift, driftX, driftY);
+      gl.uniform4f(uTiltSC, Math.cos(tiltY), Math.sin(tiltY), Math.cos(tiltX), Math.sin(tiltX));
+      gl.uniform4f(uPhaseA, t * 0.19, t * 0.13, t * 0.11, t * 0.16);
+      gl.uniform4f(uPhaseB, t * 0.12, t * 0.15, t * 0.1, t * 0.14);
+      gl.uniform1f(uTwistBase, 0.2 * Math.sin(t * 0.17));
+      gl.uniform4f(uEnvGlide, glideA, glideB, t * 0.2, t * 0.16);
+      gl.uniform3f(uL1, l1[0], l1[1], l1[2]);
+      gl.uniform3f(uL2, l2[0], l2[1], l2[2]);
+      gl.uniform3f(uLptr, lptr[0], lptr[1], lptr[2]);
+      gl.uniform2f(uCausticCenter, 0.02 * Math.sin(t * 0.24) + px * 0.05, -0.94);
+      gl.uniform2f(uPtrScaled, ringPtrCurr.x * 0.865, ringPtrCurr.y * 1.04);
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    };
+
+    const tick = (now: number) => {
+      rafId = 0;
+      if (reducedMotion || !isVisible || fastScrolling || document.hidden) return;
+      rafId = window.requestAnimationFrame(tick);
+
+      applyPendingPointer();
+
+      // Adaptive idle pacing on mobile/low-core; snaps straight to 60fps during
+      // active pointer or touch interaction for zero perceived latency.
+      const activelyInteracting =
+        interactTarget > 0 || interactCurr > 0.02 || hasPendingPointer;
+      if (
+        !activelyInteracting &&
+        idleInterval > 0 &&
+        now - lastDrawNow < idleInterval
+      ) {
+        return;
+      }
+      lastDrawNow = now;
+
+      const dt = Math.min((now - lastNow) / 1000, 0.05);
+      lastNow = now;
+
+      if (!reducedMotion) {
+        elapsed += dt * speed;
+      }
+
+      const followRate = interactTarget > 0 ? 2.3 : 1.45;
+      const sPtr = 1 - Math.exp(-dt * followRate);
+      const sInt = 1 - Math.exp(-dt * (interactTarget > interactCurr ? 2.4 : 1.4));
+
+      const prevX = ptrCurr.x;
+      const prevY = ptrCurr.y;
+
+      ptrCurr.x += (ptrTarget.x - ptrCurr.x) * sPtr;
+      ptrCurr.y += (ptrTarget.y - ptrCurr.y) * sPtr;
+      ringPtrCurr.x += (ringPtrTarget.x - ringPtrCurr.x) * sPtr;
+      ringPtrCurr.y += (ringPtrTarget.y - ringPtrCurr.y) * sPtr;
+      interactCurr += (interactTarget - interactCurr) * sInt;
+
+      const instVx = dt > 0.0005 ? (ptrCurr.x - prevX) / dt : 0;
+      const instVy = dt > 0.0005 ? (ptrCurr.y - prevY) / dt : 0;
+      const sVel = 1 - Math.exp(-dt * 3.0);
+      velCurr.x += (Math.max(-0.7, Math.min(0.7, instVx * 0.35)) - velCurr.x) * sVel;
+      velCurr.y += (Math.max(-0.7, Math.min(0.7, instVy * 0.35)) - velCurr.y) * sVel;
+
+      drawFrame();
+    };
+
+    const startLoop = () => {
+      if (
+        rafId ||
+        !programReady ||
+        reducedMotion ||
+        !isVisible ||
+        fastScrolling ||
+        document.hidden
+      ) {
+        return;
+      }
+      lastNow = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    const stopLoop = () => {
+      if (!rafId) return;
+      window.cancelAnimationFrame(rafId);
+      rafId = 0;
+    };
+
+    const finalizeProgram = () => {
+      if (disposed || !gl || !program || gl.isContextLost()) return;
+      if (pendingVs) {
+        gl.deleteShader(pendingVs);
+        pendingVs = null;
+      }
+      if (pendingFs) {
+        gl.deleteShader(pendingFs);
+        pendingFs = null;
+      }
+
+      if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+        if (process.env.NODE_ENV !== "production") {
+          console.error("LiquidGlassRing program link error:", gl.getProgramInfoLog(program));
+        }
+        gl.deleteProgram(program);
+        program = null;
+        return;
+      }
+
+      if (!buffer) {
+        buffer = gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(
+          gl.ARRAY_BUFFER,
+          new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
+          gl.STATIC_DRAW,
+        );
+      } else {
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      }
 
       const posLoc = gl.getAttribLocation(program, "aPosition");
       gl.enableVertexAttribArray(posLoc);
@@ -551,219 +804,78 @@ export function LiquidGlassRing({
       uCausticCenter = gl.getUniformLocation(program, "uCausticCenter");
       uPtrScaled = gl.getUniformLocation(program, "uPtrScaled");
       gl.clearColor(0, 0, 0, 0);
-      return true;
-    };
 
-    if (!initGL()) return;
-
-    const motionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let reducedMotion = motionMq.matches;
-
-    let width = 1;
-    let height = 1;
-    let isVisible = true;
-    let rafId = 0;
-    let elapsed = 0;
-    let lastNow = performance.now();
-
-    const ptrTarget = { x: 0, y: 0 };
-    const ptrCurr = { x: 0, y: 0 };
-    const ringPtrTarget = { x: 0, y: 0 };
-    const ringPtrCurr = { x: 0, y: 0 };
-    const velCurr = { x: 0, y: 0 };
-    let interactTarget = 0;
-    let interactCurr = 0;
-
-    // Cached viewport rect so pointermove never forces synchronous layout reads
-    let rectLeft = 0;
-    let rectTop = 0;
-    let rectW = 0;
-    let rectH = 0;
-    let ringBasisCached = 1;
-    let centerYCached = 0.468;
-    let rectDirty = true;
-
-    const syncCachedRect = () => {
-      const rect = canvas.getBoundingClientRect();
-      rectLeft = rect.left;
-      rectTop = rect.top;
-      rectW = rect.width;
-      rectH = rect.height;
-      rectDirty = false;
-      if (rectW > 0 && rectH > 0) {
-        const aspect = rectW / rectH;
-        centerYCached = aspect < 0.85 ? 0.474 : 0.468;
-        ringBasisCached =
-          aspect >= 1.0
-            ? Math.min(rectH * 0.83, rectW * 0.66)
-            : Math.min(rectH * 0.72, rectW * 0.9);
-      }
-    };
-
-    const updateFromClientXY = (clientX: number, clientY: number) => {
-      if (reducedMotion || interactiveStrength <= 0 || !isVisible) return;
-      if (rectDirty) syncCachedRect();
-      if (rectW <= 0 || rectH <= 0) return;
-
-      const relX = (clientX - rectLeft) / rectW;
-      const relY = (clientY - rectTop) / rectH;
-
-      ptrTarget.x = Math.max(-0.5, Math.min(0.5, relX - 0.5)) * interactiveStrength;
-      ptrTarget.y = Math.max(-0.5, Math.min(0.5, 0.5 - relY)) * interactiveStrength;
-
-      const glX = clientX - rectLeft;
-      const glY = rectH - (clientY - rectTop);
-      const halfBasis = Math.max(ringBasisCached * 0.5, 1);
-      const rx = (glX - 0.5 * rectW) / halfBasis;
-      const ry = (glY - centerYCached * rectH) / halfBasis;
-      ringPtrTarget.x = Math.max(-1.6, Math.min(1.6, rx));
-      ringPtrTarget.y = Math.max(-1.6, Math.min(1.6, ry));
-
-      interactTarget = Math.min(1, interactiveStrength);
-    };
-
-    const releaseInteraction = () => {
-      ptrTarget.x = 0;
-      ptrTarget.y = 0;
-      ringPtrTarget.x = 0;
-      ringPtrTarget.y = 0;
-      interactTarget = 0;
-    };
-
-    const resize = () => {
-      syncCachedRect();
-      if (rectW === 0 || rectH === 0) return;
-      // Adaptive DPR: lighter on mobile & lower-core devices, crisp on desktop
-      const lowCores =
-        typeof navigator !== "undefined" &&
-        (navigator.hardwareConcurrency || 8) <= 4;
-      const dprCap = rectW < 768 ? 0.9 : lowCores ? 1.0 : 1.25;
-      const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
-      width = Math.max(1, Math.round(rectW * dpr));
-      height = Math.max(1, Math.round(rectH * dpr));
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
-      gl.viewport(0, 0, width, height);
-    };
-
-    const drawFrame = () => {
-      if (!program || gl.isContextLost()) return;
-      const t = elapsed + 10.6;
-      const px = ptrCurr.x;
-      const py = ptrCurr.y;
-      const inter = interactCurr < 0.0005 ? 0 : interactCurr;
-
-      // Precompute camera basis, drift, tilt sin/cos, harmonic phases & lights once per frame
-      const roX = px * 0.15;
-      const roY = py * 0.11;
-      const roZ = 3.25 - 0.04 * inter;
-      const fwd = normalize3(-roX, -roY, -roZ);
-      // cross(fwd, (0, 1, 0)) = (-fwd.z, 0, fwd.x)
-      const right = normalize3(-fwd[2], 0, fwd[0]);
-      // cross(right, fwd)
-      const upX = right[1] * fwd[2] - right[2] * fwd[1];
-      const upY = right[2] * fwd[0] - right[0] * fwd[2];
-      const upZ = right[0] * fwd[1] - right[1] * fwd[0];
-
-      const driftX = 0.005 * Math.cos(t * 0.27) + px * 0.046;
-      const driftY = 0.012 * Math.sin(t * 0.37) + py * 0.038;
-      const tiltY = px * 0.16 + 0.034 * Math.sin(t * 0.22);
-      const tiltX = -py * 0.14 + 0.028 * Math.cos(t * 0.18);
-
-      const glideA = Math.sin(t * 0.22) * 0.14 + px * 0.24;
-      const glideB = Math.cos(t * 0.18) * 0.12 + py * 0.22;
-      const l1 = normalize3(-0.46 + Math.sin(t * 0.19) * 0.07 + px * 0.24, 0.76 + py * 0.16, 0.46);
-      const l2 = normalize3(0.74 - px * 0.18, 0.22 + Math.cos(t * 0.16) * 0.07 + py * 0.18, 0.62);
-      const lptr = normalize3(px * 1.35, py * 1.2, 0.78);
-
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
-      gl.uniform2f(uResolution, width, height);
-      gl.uniform2f(uPointer, px, py);
-      gl.uniform2f(uRingPtr, ringPtrCurr.x, ringPtrCurr.y);
-      gl.uniform2f(uVelocity, velCurr.x, velCurr.y);
-      gl.uniform1f(uInteract, inter);
-      gl.uniform3f(uCamRo, roX, roY, roZ);
-      gl.uniform3f(uCamFwd, fwd[0], fwd[1], fwd[2]);
-      gl.uniform3f(uCamRight, right[0], right[1], right[2]);
-      gl.uniform3f(uCamUp, upX, upY, upZ);
-      gl.uniform2f(uDrift, driftX, driftY);
-      gl.uniform4f(uTiltSC, Math.cos(tiltY), Math.sin(tiltY), Math.cos(tiltX), Math.sin(tiltX));
-      gl.uniform4f(uPhaseA, t * 0.19, t * 0.13, t * 0.11, t * 0.16);
-      gl.uniform4f(uPhaseB, t * 0.12, t * 0.15, t * 0.1, t * 0.14);
-      gl.uniform1f(uTwistBase, 0.2 * Math.sin(t * 0.17));
-      gl.uniform4f(uEnvGlide, glideA, glideB, t * 0.2, t * 0.16);
-      gl.uniform3f(uL1, l1[0], l1[1], l1[2]);
-      gl.uniform3f(uL2, l2[0], l2[1], l2[2]);
-      gl.uniform3f(uLptr, lptr[0], lptr[1], lptr[2]);
-      gl.uniform2f(uCausticCenter, 0.02 * Math.sin(t * 0.24) + px * 0.05, -0.94);
-      gl.uniform2f(uPtrScaled, ringPtrCurr.x * 0.865, ringPtrCurr.y * 1.04);
-      gl.drawArrays(gl.TRIANGLES, 0, 6);
-    };
-
-    const tick = (now: number) => {
-      rafId = 0;
-      const dt = Math.min((now - lastNow) / 1000, 0.05);
-      lastNow = now;
-
-      if (!reducedMotion) {
-        elapsed += dt * speed;
-      }
-
-      // Smooth, natural damping so pointer tracking feels fluid and unhurried
-      const followRate = interactTarget > 0 ? 3.4 : 1.9;
-      const sPtr = 1 - Math.exp(-dt * followRate);
-      const sInt = 1 - Math.exp(-dt * (interactTarget > interactCurr ? 3.8 : 1.8));
-
-      const prevX = ptrCurr.x;
-      const prevY = ptrCurr.y;
-
-      ptrCurr.x += (ptrTarget.x - ptrCurr.x) * sPtr;
-      ptrCurr.y += (ptrTarget.y - ptrCurr.y) * sPtr;
-      ringPtrCurr.x += (ringPtrTarget.x - ringPtrCurr.x) * sPtr;
-      ringPtrCurr.y += (ringPtrTarget.y - ringPtrCurr.y) * sPtr;
-      interactCurr += (interactTarget - interactCurr) * sInt;
-
-      const instVx = dt > 0.0005 ? (ptrCurr.x - prevX) / dt : 0;
-      const instVy = dt > 0.0005 ? (ptrCurr.y - prevY) / dt : 0;
-      const sVel = 1 - Math.exp(-dt * 4.5);
-      velCurr.x += (Math.max(-1.0, Math.min(1.0, instVx * 0.55)) - velCurr.x) * sVel;
-      velCurr.y += (Math.max(-1.0, Math.min(1.0, instVy * 0.55)) - velCurr.y) * sVel;
-
+      programReady = true;
+      resDirty = true;
+      resize();
       drawFrame();
+      startLoop();
+    };
 
-      if (!reducedMotion && isVisible && !document.hidden) {
-        rafId = window.requestAnimationFrame(tick);
+    const kickOffShaderLink = () => {
+      if (disposed || !gl || gl.isContextLost()) return;
+      programReady = false;
+      const linked = beginProgramLink(gl);
+      if (!linked) return;
+      program = linked.program;
+      pendingVs = linked.vs;
+      pendingFs = linked.fs;
+
+      const parallelExt = gl.getExtension("KHR_parallel_shader_compile") as
+        | { COMPLETION_STATUS_KHR: number }
+        | null;
+
+      if (parallelExt) {
+        const ctx = gl;
+        const prog = program;
+        const poll = () => {
+          pollRaf = 0;
+          if (disposed || ctx.isContextLost()) return;
+          if (ctx.getProgramParameter(prog, parallelExt.COMPLETION_STATUS_KHR)) {
+            finalizeProgram();
+          } else {
+            pollRaf = window.requestAnimationFrame(poll);
+          }
+        };
+        pollRaf = window.requestAnimationFrame(poll);
+      } else {
+        // Fallback when KHR_parallel_shader_compile is unavailable: yield a frame
+        // so initial paint & hydration settle before resolving shader link.
+        pollRaf = window.requestAnimationFrame(finalizeProgram);
       }
     };
 
-    const startLoop = () => {
-      if (rafId || reducedMotion || !isVisible || document.hidden) return;
-      lastNow = performance.now();
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    const stopLoop = () => {
-      if (!rafId) return;
-      window.cancelAnimationFrame(rafId);
-      rafId = 0;
+    const initContext = () => {
+      if (disposed) return;
+      const glOpts: WebGLContextAttributes = {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: false,
+        powerPreference: "high-performance",
+      };
+      gl =
+        canvas.getContext("webgl", glOpts) ||
+        (canvas.getContext("webgl2", glOpts) as WebGLRenderingContext | null);
+      if (!gl) return;
+      kickOffShaderLink();
     };
 
     const onPointerMove = (e: PointerEvent) => {
       if (e.pointerType === "touch") return;
-      updateFromClientXY(e.clientX, e.clientY);
+      queuePointer(e.clientX, e.clientY);
     };
 
     const onTouchStart = (e: TouchEvent) => {
       const touch = e.touches[0];
-      if (touch) updateFromClientXY(touch.clientX, touch.clientY);
+      if (touch) queuePointer(touch.clientX, touch.clientY);
     };
 
     const onTouchMove = (e: TouchEvent) => {
       const touch = e.touches[0];
-      if (touch) updateFromClientXY(touch.clientX, touch.clientY);
+      if (touch) queuePointer(touch.clientX, touch.clientY);
     };
 
     const onTouchEnd = () => releaseInteraction();
@@ -795,19 +907,18 @@ export function LiquidGlassRing({
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
+      programReady = false;
       stopLoop();
     };
 
     const onContextRestored = () => {
-      if (initGL()) {
-        resize();
-        drawFrame();
-        startLoop();
-      }
+      buffer = null;
+      kickOffShaderLink();
     };
 
-    const resizeObserver = new ResizeObserver(() => {
-      resize();
+    const resizeObserver = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      resize(cr?.width, cr?.height);
       if (reducedMotion) drawFrame();
     });
     resizeObserver.observe(canvas);
@@ -822,12 +933,16 @@ export function LiquidGlassRing({
     );
     intersectionObserver.observe(canvas);
 
-    const onScroll = () => {
+    const unsubScroll = subscribeScrollTick(() => {
       rectDirty = true;
-    };
+    });
+    const unsubFast = subscribeFastScroll((fast) => {
+      fastScrolling = fast;
+      if (fast) stopLoop();
+      else startLoop();
+    });
 
     window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("scroll", onScroll, { passive: true });
     document.addEventListener("pointerleave", onPointerLeave);
     window.addEventListener("blur", onPointerLeave);
     window.addEventListener("touchstart", onTouchStart, { passive: true });
@@ -839,16 +954,28 @@ export function LiquidGlassRing({
     canvas.addEventListener("webglcontextlost", onContextLost);
     canvas.addEventListener("webglcontextrestored", onContextRestored);
 
-    resize();
-    drawFrame();
-    startLoop();
+    // Stagger ring WebGL initialization cleanly after PrismFlow's first frame
+    // so the two hero WebGL setups never stack into one blocking long task.
+    bootRaf = window.requestAnimationFrame(() => {
+      bootRaf = 0;
+      bootTimer = window.setTimeout(() => {
+        bootTimer = 0;
+        initContext();
+      }, 36);
+    });
 
     return () => {
+      disposed = true;
+      programReady = false;
+      if (bootRaf) window.cancelAnimationFrame(bootRaf);
+      if (bootTimer) window.clearTimeout(bootTimer);
+      if (pollRaf) window.cancelAnimationFrame(pollRaf);
       stopLoop();
+      unsubScroll();
+      unsubFast();
       resizeObserver.disconnect();
       intersectionObserver.disconnect();
       window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("scroll", onScroll);
       document.removeEventListener("pointerleave", onPointerLeave);
       window.removeEventListener("blur", onPointerLeave);
       window.removeEventListener("touchstart", onTouchStart);
@@ -859,8 +986,12 @@ export function LiquidGlassRing({
       motionMq.removeEventListener("change", onMotionChange);
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
-      if (buffer) gl.deleteBuffer(buffer);
-      if (program) gl.deleteProgram(program);
+      if (gl && !gl.isContextLost()) {
+        if (pendingVs) gl.deleteShader(pendingVs);
+        if (pendingFs) gl.deleteShader(pendingFs);
+        if (buffer) gl.deleteBuffer(buffer);
+        if (program) gl.deleteProgram(program);
+      }
     };
   }, [speed, interactiveStrength]);
 

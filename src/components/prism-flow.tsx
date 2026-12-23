@@ -12,8 +12,9 @@
 
 import * as React from "react";
 import { type ClassValue, clsx } from "clsx";
-import { useInView, useReducedMotion } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { PRISM_COVER_EVENT, useHydratedReducedMotion } from "@/lib/motion";
+import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -62,6 +63,12 @@ export interface PrismFlowProps {
   interactive?: boolean;
   /** Externally pause WebGL rendering (e.g. while fully occluded by an opaque light section). Default `false`. */
   paused?: boolean;
+  /** Subscribe directly to `PRISM_COVER_EVENT` to pause/resume WebGL with zero React re-renders. */
+  listenCoverEvent?: boolean;
+  /** Optional ancestor selector to observe for off-screen pausing when mounted inside a `position: fixed` backdrop. */
+  observeZoneSelector?: string;
+  /** Hold the current WebGL frame during very fast scroll flicks, resuming seamlessly without phase reset. */
+  stabilizeOnFastScroll?: boolean;
   children?: React.ReactNode;
   className?: string;
 }
@@ -145,16 +152,19 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       echo = true,
       interactive = true,
       paused = false,
+      listenCoverEvent = false,
+      observeZoneSelector,
+      stabilizeOnFastScroll = false,
       children,
       className,
     },
     ref,
   ) {
-    const still = !!useReducedMotion();
+    const still = useHydratedReducedMotion();
     const root = React.useRef<HTMLDivElement>(null);
     React.useImperativeHandle(ref, () => root.current!);
     const canvas = React.useRef<HTMLCanvasElement>(null);
-    const visible = useInView(root, { amount: 0.02 });
+    const visibleRef = React.useRef(true);
     const paletteCache = React.useMemo(
       () => ({
         c0: new Float32Array(rgb(colors[0])),
@@ -202,200 +212,352 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
     });
     const clock = React.useRef({ t: 4, now: 0 });
 
-    const visibleRef = React.useRef(visible);
-    visibleRef.current = visible;
     const pausedRef = React.useRef(paused);
-    pausedRef.current = paused;
+    const coveredRef = React.useRef(false);
+    const fastScrollRef = React.useRef(false);
+    pausedRef.current = paused || coveredRef.current || fastScrollRef.current;
     const stillRef = React.useRef(still);
     stillRef.current = still;
     const drawRef = React.useRef<(() => void) | null>(null);
     const startRef = React.useRef<(() => void) | null>(null);
     const stopRef = React.useRef<(() => void) | null>(null);
 
-    // Initialize WebGL ONCE on mount (zero shader recompilation or leaks on scroll)
-    React.useEffect(() => {
-      const el = canvas.current;
-      if (!el) return;
-      const gl = el.getContext("webgl", {
-        antialias: false,
-        premultipliedAlpha: false,
-        depth: false,
-        stencil: false,
-        powerPreference: "high-performance",
-      });
-      if (!gl) {
-        el.style.background = `radial-gradient(60% 30% at 40% 55%, #fff8, transparent 60%), linear-gradient(160deg, transparent 30%, ${colors[0]} 42%, ${colors[1]} 48%, ${colors[2]} 54%, ${colors[3]} 60%, transparent 72%), ${background}`;
-        return;
-      }
-      const compile = (type: number, src: string) => {
-        const s = gl.createShader(type)!;
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        return s;
-      };
-      const vs = compile(gl.VERTEX_SHADER, VERTEX);
-      const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-      const prog = gl.createProgram()!;
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      gl.useProgram(prog);
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-        gl.STATIC_DRAW,
-      );
-      const loc = gl.getAttribLocation(prog, "p");
-      gl.enableVertexAttribArray(loc);
-      gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-      const U = Object.fromEntries(
-        [
-          "r",
-          "t",
-          "now",
-          "c0",
-          "c1",
-          "c2",
-          "c3",
-          "bg",
-          "uw",
-          "us",
-          "uwarp",
-          "ui",
-          "ug",
-          "uecho",
-          "m",
-        ].map((n) => [n, gl.getUniformLocation(prog, n)]),
-      ) as Record<string, WebGLUniformLocation | null>;
-
-      let cw = 1;
-      let ch = 1;
-      const syncSize = () => {
-        const rect = el.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        // Soft atmospheric light looks razor smooth at adaptive sub-1x DPR,
-        // slashing GPU fragment fill-rate by ~60% on desktop & mobile.
-        const cap = rect.width < 768 ? 0.65 : 0.85;
-        const dpr = Math.min(cap, window.devicePixelRatio || 1);
-        cw = Math.max(1, Math.round(rect.width * dpr));
-        ch = Math.max(1, Math.round(rect.height * dpr));
-        if (el.width !== cw || el.height !== ch) {
-          el.width = cw;
-          el.height = ch;
-        }
-        gl.viewport(0, 0, cw, ch);
-      };
-
-      const syncStaticUniforms = () => {
-        const p = params.current;
-        gl.uniform3fv(U.c0!, p.palette.c0);
-        gl.uniform3fv(U.c1!, p.palette.c1);
-        gl.uniform3fv(U.c2!, p.palette.c2);
-        gl.uniform3fv(U.c3!, p.palette.c3);
-        gl.uniform3fv(U.bg!, p.palette.bg);
-        gl.uniform1f(U.uw!, p.width);
-        gl.uniform1f(U.us!, p.spread);
-        gl.uniform1f(U.uwarp!, p.warp);
-        gl.uniform1f(U.ui!, p.intensity);
-        gl.uniform1f(U.ug!, p.grain);
-        gl.uniform1f(U.uecho!, p.echo ? 1 : 0);
-        paletteDirty.current = false;
-      };
-
-      const draw = () => {
-        if (gl.isContextLost()) return;
-        if (paletteDirty.current) syncStaticUniforms();
-        const ptr = pointer.current;
-        gl.uniform2f(U.r!, cw, ch);
-        gl.uniform1f(U.t!, clock.current.t);
-        gl.uniform1f(U.now!, clock.current.now);
-        gl.uniform3f(U.m!, ptr.x, ptr.y, ptr.on);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      };
-
-      let raf = 0;
-      let last = performance.now();
-      const canRun = () =>
-        !document.hidden &&
-        !stillRef.current &&
-        visibleRef.current &&
-        !pausedRef.current;
-
-      const frame = (ms: number) => {
-        raf = 0;
-        if (!canRun()) return;
-        const dt = Math.min(0.05, Math.max(0, (ms - last) / 1000));
-        last = ms;
-        clock.current.now += dt;
-        clock.current.t += dt * params.current.speed;
-        if (params.current.interactive) {
-          const ptr = pointer.current;
-          const k = 1 - Math.exp(-dt * 3);
-          ptr.x += (ptr.tx - ptr.x) * k;
-          ptr.y += (ptr.ty - ptr.y) * k;
-          ptr.on += (ptr.target - ptr.on) * (1 - Math.exp(-dt * 2.5));
-        }
-        draw();
-        raf = requestAnimationFrame(frame);
-      };
-
-      const start = () => {
-        if (raf || !canRun()) return;
-        last = performance.now();
-        raf = requestAnimationFrame(frame);
-      };
-      const stop = () => {
-        if (!raf) return;
-        cancelAnimationFrame(raf);
-        raf = 0;
-      };
-
-      drawRef.current = draw;
-      startRef.current = start;
-      stopRef.current = stop;
-
-      const onVisibility = () => {
-        if (document.hidden) stop();
-        else start();
-      };
-
-      const ro = new ResizeObserver(() => {
-        syncSize();
-        draw();
-      });
-      ro.observe(el);
-      document.addEventListener("visibilitychange", onVisibility);
-
-      syncSize();
-      syncStaticUniforms();
-      draw();
-      start();
-
-      return () => {
-        stop();
-        ro.disconnect();
-        document.removeEventListener("visibilitychange", onVisibility);
-        drawRef.current = null;
-        startRef.current = null;
-        stopRef.current = null;
-        if (buf) gl.deleteBuffer(buf);
-        gl.deleteProgram(prog);
-      };
-    }, []); // eslint-disable-line react-hooks/exhaustive-deps
-
-    // Pause/resume existing RAF cleanly when visibility, occlusion, or reduced-motion changes
-    React.useEffect(() => {
-      if (still || !visible || paused) {
+    const syncPauseState = React.useCallback(() => {
+      const nextPaused =
+        paused || coveredRef.current || fastScrollRef.current;
+      pausedRef.current = nextPaused;
+      if (nextPaused || stillRef.current || !visibleRef.current) {
         stopRef.current?.();
-        if (still) drawRef.current?.();
       } else {
         startRef.current?.();
       }
-    }, [still, visible, paused]);
+    }, [paused]);
+
+    // Ref-based IntersectionObserver avoids React re-renders during rapid scroll.
+    React.useEffect(() => {
+      const node = root.current;
+      if (!node || typeof IntersectionObserver === "undefined") return;
+      const target =
+        (observeZoneSelector ? node.closest(observeZoneSelector) : null) ??
+        node;
+      const io = new IntersectionObserver(
+        ([entry]) => {
+          const next = !!entry?.isIntersecting;
+          if (visibleRef.current === next) return;
+          visibleRef.current = next;
+          syncPauseState();
+        },
+        { threshold: 0.01 },
+      );
+      io.observe(target);
+      return () => io.disconnect();
+    }, [observeZoneSelector, syncPauseState]);
+
+    React.useEffect(() => {
+      if (!listenCoverEvent) return;
+      const onCover = (e: Event) => {
+        const next = Boolean((e as CustomEvent<{ covered?: boolean }>).detail?.covered);
+        if (coveredRef.current === next) return;
+        coveredRef.current = next;
+        syncPauseState();
+      };
+      window.addEventListener(PRISM_COVER_EVENT, onCover);
+      return () => {
+        coveredRef.current = false;
+        window.removeEventListener(PRISM_COVER_EVENT, onCover);
+      };
+    }, [listenCoverEvent, syncPauseState]);
+
+    // Subscribe to the single shared fast-scroll tracker (zero duplicate scroll listeners).
+    React.useEffect(() => {
+      if (!stabilizeOnFastScroll) return;
+      fastScrollRef.current = isFastScrolling();
+      const unsub = subscribeFastScroll((fast) => {
+        if (fastScrollRef.current === fast) return;
+        fastScrollRef.current = fast;
+        syncPauseState();
+      });
+      return () => {
+        fastScrollRef.current = false;
+        unsub();
+      };
+    }, [stabilizeOnFastScroll, syncPauseState]);
+
+    // Initialize WebGL asynchronously off the synchronous hydration commit flush,
+    // using KHR_parallel_shader_compile so shader compilation never stalls TBT.
+    React.useEffect(() => {
+      const el = canvas.current;
+      if (!el) return;
+
+      let disposed = false;
+      let bootRaf = 0;
+      let pollRaf = 0;
+      let raf = 0;
+      let gl: WebGLRenderingContext | null = null;
+      let prog: WebGLProgram | null = null;
+      let buf: WebGLBuffer | null = null;
+      let ro: ResizeObserver | null = null;
+      let onVisibility: (() => void) | null = null;
+
+      const applyCssFallback = () => {
+        el.style.background = `radial-gradient(60% 30% at 40% 55%, #fff8, transparent 60%), linear-gradient(160deg, transparent 30%, ${colors[0]} 42%, ${colors[1]} 48%, ${colors[2]} 54%, ${colors[3]} 60%, transparent 72%), ${background}`;
+      };
+
+      // Defer WebGL context & shader compilation to the next animation frame so
+      // React hydration completes and hero content paints without main-thread stall.
+      bootRaf = requestAnimationFrame(() => {
+        bootRaf = 0;
+        if (disposed) return;
+
+        gl = el.getContext("webgl", {
+          antialias: false,
+          premultipliedAlpha: false,
+          depth: false,
+          stencil: false,
+          powerPreference: "high-performance",
+        });
+        if (!gl) {
+          applyCssFallback();
+          return;
+        }
+        const ctx = gl;
+
+        const parallelExt = ctx.getExtension("KHR_parallel_shader_compile") as
+          | { COMPLETION_STATUS_KHR: number }
+          | null;
+
+        const compile = (type: number, src: string) => {
+          const s = ctx.createShader(type);
+          if (!s) return null;
+          ctx.shaderSource(s, src);
+          ctx.compileShader(s);
+          return s;
+        };
+        const vs = compile(ctx.VERTEX_SHADER, VERTEX);
+        const fs = compile(ctx.FRAGMENT_SHADER, FRAGMENT);
+        prog = ctx.createProgram();
+        if (!vs || !fs || !prog) {
+          if (vs) ctx.deleteShader(vs);
+          if (fs) ctx.deleteShader(fs);
+          if (prog) ctx.deleteProgram(prog);
+          prog = null;
+          applyCssFallback();
+          return;
+        }
+        const program = prog;
+        ctx.attachShader(program, vs);
+        ctx.attachShader(program, fs);
+        ctx.linkProgram(program);
+        ctx.deleteShader(vs);
+        ctx.deleteShader(fs);
+
+        const finishInit = () => {
+          if (disposed || ctx.isContextLost()) return;
+          if (!ctx.getProgramParameter(program, ctx.LINK_STATUS)) {
+            applyCssFallback();
+            return;
+          }
+
+          ctx.useProgram(program);
+          buf = ctx.createBuffer();
+          ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+          ctx.bufferData(
+            ctx.ARRAY_BUFFER,
+            new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+            ctx.STATIC_DRAW,
+          );
+          const loc = ctx.getAttribLocation(program, "p");
+          ctx.enableVertexAttribArray(loc);
+          ctx.vertexAttribPointer(loc, 2, ctx.FLOAT, false, 0, 0);
+          const U = Object.fromEntries(
+            [
+              "r",
+              "t",
+              "now",
+              "c0",
+              "c1",
+              "c2",
+              "c3",
+              "bg",
+              "uw",
+              "us",
+              "uwarp",
+              "ui",
+              "ug",
+              "uecho",
+              "m",
+            ].map((n) => [n, ctx.getUniformLocation(program, n)]),
+          ) as Record<string, WebGLUniformLocation | null>;
+
+          let cw = 1;
+          let ch = 1;
+          let lastCssW = 0;
+          let lastCssH = 0;
+          let drawInterval = 0;
+          const lowCores =
+            typeof navigator !== "undefined" &&
+            (navigator.hardwareConcurrency || 8) <= 4;
+          const syncSize = (wCss?: number, hCss?: number, force = false) => {
+            const rw = wCss ?? el.clientWidth;
+            const rh = hCss ?? el.clientHeight;
+            if (rw <= 0 || rh <= 0) return;
+            // Ignore small height-only viewport chrome shifts (e.g. mobile URL bar)
+            // so the background never visibly rescales or flashes mid-scroll.
+            if (
+              !force &&
+              lastCssW > 0 &&
+              Math.abs(rw - lastCssW) < 1 &&
+              Math.abs(rh - lastCssH) < 90
+            ) {
+              return;
+            }
+            lastCssW = rw;
+            lastCssH = rh;
+            const isNarrow = rw < 768;
+            const cap = isNarrow ? 0.55 : lowCores ? 0.65 : 0.78;
+            drawInterval = isNarrow ? 1000 / 30 : lowCores ? 1000 / 36 : 0;
+            const dpr = Math.min(cap, window.devicePixelRatio || 1);
+            cw = Math.max(1, Math.round(rw * dpr));
+            ch = Math.max(1, Math.round(rh * dpr));
+            if (el.width !== cw || el.height !== ch) {
+              el.width = cw;
+              el.height = ch;
+            }
+            ctx.viewport(0, 0, cw, ch);
+          };
+
+          const syncStaticUniforms = () => {
+            const p = params.current;
+            ctx.uniform3fv(U.c0!, p.palette.c0);
+            ctx.uniform3fv(U.c1!, p.palette.c1);
+            ctx.uniform3fv(U.c2!, p.palette.c2);
+            ctx.uniform3fv(U.c3!, p.palette.c3);
+            ctx.uniform3fv(U.bg!, p.palette.bg);
+            ctx.uniform1f(U.uw!, p.width);
+            ctx.uniform1f(U.us!, p.spread);
+            ctx.uniform1f(U.uwarp!, p.warp);
+            ctx.uniform1f(U.ui!, p.intensity);
+            ctx.uniform1f(U.ug!, p.grain);
+            ctx.uniform1f(U.uecho!, p.echo ? 1 : 0);
+            paletteDirty.current = false;
+          };
+
+          const draw = () => {
+            if (ctx.isContextLost()) return;
+            if (paletteDirty.current) syncStaticUniforms();
+            const ptr = pointer.current;
+            ctx.uniform2f(U.r!, cw, ch);
+            ctx.uniform1f(U.t!, clock.current.t);
+            ctx.uniform1f(U.now!, clock.current.now);
+            ctx.uniform3f(U.m!, ptr.x, ptr.y, ptr.on);
+            ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+          };
+
+          let last = performance.now();
+          let lastDraw = 0;
+          const canRun = () =>
+            !document.hidden &&
+            !stillRef.current &&
+            visibleRef.current &&
+            !pausedRef.current;
+
+          const frame = (ms: number) => {
+            raf = 0;
+            if (!canRun()) return;
+            raf = requestAnimationFrame(frame);
+            if (drawInterval > 0 && ms - lastDraw < drawInterval) return;
+            lastDraw = ms;
+            const dt = Math.min(0.05, Math.max(0, (ms - last) / 1000));
+            last = ms;
+            clock.current.now += dt;
+            clock.current.t += dt * params.current.speed;
+            if (params.current.interactive) {
+              const ptr = pointer.current;
+              const k = 1 - Math.exp(-dt * 3);
+              ptr.x += (ptr.tx - ptr.x) * k;
+              ptr.y += (ptr.ty - ptr.y) * k;
+              ptr.on += (ptr.target - ptr.on) * (1 - Math.exp(-dt * 2.5));
+            }
+            draw();
+          };
+
+          const start = () => {
+            if (raf || !canRun()) return;
+            last = performance.now();
+            raf = requestAnimationFrame(frame);
+          };
+          const stop = () => {
+            if (!raf) return;
+            cancelAnimationFrame(raf);
+            raf = 0;
+          };
+
+          drawRef.current = draw;
+          startRef.current = start;
+          stopRef.current = stop;
+
+          onVisibility = () => {
+            if (document.hidden) stop();
+            else start();
+          };
+
+          ro = new ResizeObserver((entries) => {
+            const cr = entries[0]?.contentRect;
+            syncSize(cr?.width, cr?.height);
+            draw();
+          });
+          ro.observe(el);
+          document.addEventListener("visibilitychange", onVisibility);
+
+          syncSize(undefined, undefined, true);
+          syncStaticUniforms();
+          draw();
+          start();
+        };
+
+        if (parallelExt) {
+          const poll = () => {
+            pollRaf = 0;
+            if (disposed || ctx.isContextLost()) return;
+            if (ctx.getProgramParameter(program, parallelExt.COMPLETION_STATUS_KHR)) {
+              finishInit();
+            } else {
+              pollRaf = requestAnimationFrame(poll);
+            }
+          };
+          pollRaf = requestAnimationFrame(poll);
+        } else {
+          // Graceful fallback: yield one frame before querying uniforms/LINK_STATUS
+          pollRaf = requestAnimationFrame(finishInit);
+        }
+      });
+
+      return () => {
+        disposed = true;
+        if (bootRaf) cancelAnimationFrame(bootRaf);
+        if (pollRaf) cancelAnimationFrame(pollRaf);
+        if (raf) cancelAnimationFrame(raf);
+        ro?.disconnect();
+        if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+        drawRef.current = null;
+        startRef.current = null;
+        stopRef.current = null;
+        if (gl && !gl.isContextLost()) {
+          if (buf) gl.deleteBuffer(buf);
+          if (prog) gl.deleteProgram(prog);
+        }
+      };
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+    // Pause/resume existing RAF cleanly when occlusion, paused prop, or reduced-motion changes
+    React.useEffect(() => {
+      if (still || paused) {
+        stopRef.current?.();
+        if (still) drawRef.current?.();
+      } else {
+        syncPauseState();
+      }
+    }, [still, paused, syncPauseState]);
 
     return (
       <div

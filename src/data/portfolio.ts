@@ -1,371 +1,459 @@
 export type PortfolioMediaType = "image" | "video";
 
-export type PortfolioAspectRatio =
-  | "cinema"
-  | "wide"
-  | "landscape"
+export type PortfolioCategoryId =
+  | "brand-films"
+  | "commercials"
+  | "paid-social"
+  | "creative-direction";
+
+export type PortfolioAspect =
+  | "portrait"
+  | "tall"
   | "square"
-  | "portrait";
+  | "landscape"
+  | "wide";
+
+export type PortfolioWidthVariant = "full" | "inset-right" | "inset-left" | "compact";
+
+export type PortfolioRadiusVariant = "md" | "lg" | "xl";
+
+export interface PortfolioCategory {
+  id: PortfolioCategoryId;
+  indexLabel: string;
+  label: string;
+  /** Primary Space Grotesk title segment */
+  titleLead: string;
+  /** Selective Playfair Display Italic emphasis segment */
+  titleAccent: string;
+  description: string;
+}
 
 /**
- * Centralized portfolio data schema structured for future Admin Panel / CMS
- * management (title, category, image, video, media type, sort order,
- * visibility, featured flag, aspect proportion, and row assignment).
+ * Centralized portfolio item schema structured for future Admin Panel / CMS
+ * management (titles, categories, media URLs, types, ordering, and featured state).
  */
 export interface PortfolioItem {
   id: string;
   title: string;
-  category: string;
-  type: PortfolioMediaType;
-  /** Primary playable or displayable media URL */
-  src: string;
-  /** Image asset URL (also serves as poster frame for video items) */
-  image?: string;
-  /** Video asset URL (populated when type === "video") */
+  category: PortfolioCategoryId;
+  image: string;
+  /** Optional playable reel URL when mediaType === "video" */
   video?: string;
-  /** Ascending display sort order */
-  order: number;
-  /** Toggles public frontend visibility */
-  visible: boolean;
-  /** Marks flagship featured portfolio work */
+  mediaType: PortfolioMediaType;
+  displayOrder: number;
   featured: boolean;
-  /** Controls editorial frame width/proportion inside each horizontal strip */
-  aspect: PortfolioAspectRatio;
-  /** Optional explicit showcase row assignment (1–3) */
-  row?: 1 | 2 | 3;
+  visible?: boolean;
+  /** Visual composition controls for asymmetric multi-column framing */
+  aspect: PortfolioAspect;
+  widthVariant?: PortfolioWidthVariant;
+  radiusVariant?: PortfolioRadiusVariant;
+  objectPosition?: string;
+  /** Preferred desktop column lane (0 = left, 1 = center, 2 = right) */
+  column?: 0 | 1 | 2;
   client?: string;
   year?: string;
 }
+
+export const portfolioCategories: readonly PortfolioCategory[] = [
+  {
+    id: "brand-films",
+    indexLabel: "01",
+    label: "Brand Films",
+    titleLead: "Brand",
+    titleAccent: "Films",
+    description:
+      "Cinematic launch stories and founder documentaries crafted to command attention and build lasting brand gravity.",
+  },
+  {
+    id: "commercials",
+    indexLabel: "02",
+    label: "Product Commercials",
+    titleLead: "Product",
+    titleAccent: "Commercials",
+    description:
+      "Precision-lit commercial spots and tactile macro visuals engineered to elevate every contour of your product.",
+  },
+  {
+    id: "paid-social",
+    indexLabel: "03",
+    label: "Paid Social",
+    titleLead: "Paid Social",
+    titleAccent: "Campaigns",
+    description:
+      "Scroll-stopping performance creative uniting cinema craft with three-second hooks and measurable conversion lift.",
+  },
+  {
+    id: "creative-direction",
+    indexLabel: "04",
+    label: "Creative Direction",
+    titleLead: "Creative",
+    titleAccent: "Direction",
+    description:
+      "Cohesive campaign worlds, art direction, and signature color treatments built to make ambitious brands unmistakable.",
+  },
+] as const;
 
 const unsplash = (id: string, w = 960) =>
   `https://images.unsplash.com/${id}?w=${w}&q=82&auto=format&fit=crop`;
 
 /**
- * Temporary curated development media assets (legitimate Unsplash photography
- * and public Google Cloud Storage / MDN CC0 sample videos). Replace with
- * Studio CMS / Admin API payloads when backend integration begins.
+ * Curated temporary development portfolio items using verified high-resolution
+ * photography with tailored crops, aspect ratios, widths, and corner radii.
+ * Replace with CMS / Admin Panel payloads when backend integration begins.
  */
-export const portfolioItems: PortfolioItem[] = [
-  // ---------------- ROW 1 (Moves Left — Flagship Cinema & Brand Films) ----------------
+export const portfolioItems: readonly PortfolioItem[] = [
+  // -------------------- 01. BRAND FILMS --------------------
   {
-    id: "project-01",
+    id: "work-01",
     title: "Solis Acoustic Film",
-    category: "Brand Film",
-    type: "video",
-    src: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-    video:
-      "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
-    image: unsplash("photo-1492691527719-9d1e07e534b4"),
-    order: 1,
-    visible: true,
+    category: "brand-films",
+    image: unsplash("photo-1492691527719-9d1e07e534b4", 1040),
+    mediaType: "video",
+    displayOrder: 1,
     featured: true,
-    aspect: "cinema",
-    row: 1,
+    visible: true,
+    aspect: "portrait",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "50% 35%",
+    column: 0,
     client: "Solis Audio",
     year: "2026",
   },
   {
-    id: "project-02",
-    title: "Vespera Editorial Portrait",
-    category: "Creative Direction",
-    type: "image",
-    src: unsplash("photo-1534528741775-53994a69daeb", 720),
-    image: unsplash("photo-1534528741775-53994a69daeb", 720),
-    order: 2,
-    visible: true,
-    featured: false,
-    aspect: "portrait",
-    row: 1,
-    client: "Vespera Optics",
-    year: "2026",
-  },
-  {
-    id: "project-03",
-    title: "Nordik Horizon Spot",
-    category: "Commercial",
-    type: "image",
-    src: unsplash("photo-1503376780353-7e6692767b70"),
-    image: unsplash("photo-1503376780353-7e6692767b70"),
-    order: 3,
-    visible: true,
-    featured: true,
-    aspect: "landscape",
-    row: 1,
-    client: "Nordik Mobility",
-    year: "2026",
-  },
-  {
-    id: "project-04",
-    title: "Botanical Essence Cut",
-    category: "Product Video",
-    type: "video",
-    src: "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
-    video:
-      "https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4",
-    image: unsplash("photo-1490750967868-88aa4486c946", 760),
-    order: 4,
-    visible: true,
-    featured: false,
-    aspect: "square",
-    row: 1,
-    client: "Kova Botanicals",
-    year: "2025",
-  },
-  {
-    id: "project-05",
-    title: "Atelier Monolith Campaign",
-    category: "Art Direction",
-    type: "image",
-    src: unsplash("photo-1486406146926-c627a92ad1ab"),
-    image: unsplash("photo-1486406146926-c627a92ad1ab"),
-    order: 5,
-    visible: true,
-    featured: false,
-    aspect: "wide",
-    row: 1,
-    client: "Atelier Forma",
-    year: "2026",
-  },
-  {
-    id: "project-06",
-    title: "Studio Lighting Reel",
-    category: "Cinematography",
-    type: "image",
-    src: unsplash("photo-1516035069371-29a1b244cc32"),
-    image: unsplash("photo-1516035069371-29a1b244cc32"),
-    order: 6,
-    visible: true,
-    featured: false,
-    aspect: "landscape",
-    row: 1,
-    client: "PSN Originals",
-    year: "2026",
-  },
-
-  // ---------------- ROW 2 (Moves Right — Expressive Counter-Flow) ----------------
-  {
-    id: "project-07",
-    title: "Aurelia Skincare Lookbook",
-    category: "Product Campaign",
-    type: "image",
-    src: unsplash("photo-1616394584738-fc6e612e71b9", 720),
-    image: unsplash("photo-1616394584738-fc6e612e71b9", 720),
-    order: 7,
-    visible: true,
-    featured: false,
-    aspect: "portrait",
-    row: 2,
-    client: "Aurelia Lab",
-    year: "2026",
-  },
-  {
-    id: "project-08",
-    title: "Velocity Motion Anthem",
-    category: "Video Production",
-    type: "video",
-    src: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-    video:
-      "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
-    image: unsplash("photo-1519681393784-d120267933ba"),
-    order: 8,
-    visible: true,
-    featured: true,
-    aspect: "wide",
-    row: 2,
-    client: "Kinetix EV",
-    year: "2026",
-  },
-  {
-    id: "project-09",
-    title: "Minimal Objects Study",
-    category: "Brand Identity",
-    type: "image",
-    src: unsplash("photo-1523275335684-37898b6baf30", 760),
-    image: unsplash("photo-1523275335684-37898b6baf30", 760),
-    order: 9,
-    visible: true,
-    featured: false,
-    aspect: "square",
-    row: 2,
-    client: "Chronos",
-    year: "2025",
-  },
-  {
-    id: "project-10",
+    id: "work-02",
     title: "Alpine Launch Sequence",
-    category: "Commercial Film",
-    type: "image",
-    src: unsplash("photo-1506905925346-21bda4d32df4"),
-    image: unsplash("photo-1506905925346-21bda4d32df4"),
-    order: 10,
-    visible: true,
+    category: "brand-films",
+    image: unsplash("photo-1506905925346-21bda4d32df4", 960),
+    mediaType: "video",
+    displayOrder: 2,
     featured: true,
-    aspect: "cinema",
-    row: 2,
+    visible: true,
+    aspect: "tall",
+    widthVariant: "inset-right",
+    radiusVariant: "lg",
+    objectPosition: "45% 50%",
+    column: 1,
     client: "Peak Outdoor",
     year: "2026",
   },
   {
-    id: "project-11",
-    title: "Ignite Social Teaser",
-    category: "Paid Social",
-    type: "video",
-    src: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-    video:
-      "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
-    image: unsplash("photo-1501785888041-af3ef285b470"),
-    order: 11,
-    visible: true,
+    id: "work-03",
+    title: "Dawn Summit Anthem",
+    category: "brand-films",
+    image: unsplash("photo-1501785888041-af3ef285b470", 880),
+    mediaType: "image",
+    displayOrder: 3,
     featured: false,
-    aspect: "landscape",
-    row: 2,
-    client: "Volt Drink",
+    visible: true,
+    aspect: "square",
+    widthVariant: "full",
+    radiusVariant: "md",
+    objectPosition: "62% 42%",
+    column: 2,
+    client: "Nordik Travel",
     year: "2026",
   },
   {
-    id: "project-12",
-    title: "Monochrome Silhouette",
-    category: "Fashion Direction",
-    type: "image",
-    src: unsplash("photo-1515886657613-9f3515b0c78f", 720),
-    image: unsplash("photo-1515886657613-9f3515b0c78f", 720),
-    order: 12,
-    visible: true,
+    id: "work-04",
+    title: "Atelier Monolith Story",
+    category: "brand-films",
+    image: unsplash("photo-1486406146926-c627a92ad1ab", 960),
+    mediaType: "image",
+    displayOrder: 4,
     featured: false,
-    aspect: "portrait",
-    row: 2,
-    client: "Maison Noor",
-    year: "2025",
+    visible: true,
+    aspect: "landscape",
+    widthVariant: "inset-left",
+    radiusVariant: "lg",
+    objectPosition: "50% 25%",
+    column: 0,
+    client: "Atelier Forma",
+    year: "2026",
   },
 
-  // ---------------- ROW 3 (Moves Left — Nimble Performance & Editorial) ----------------
+  // -------------------- 02. PRODUCT COMMERCIALS --------------------
   {
-    id: "project-13",
-    title: "Coastal Architecture Spot",
-    category: "Brand Story",
-    type: "image",
-    src: unsplash("photo-1487014679447-9f8336841d58"),
-    image: unsplash("photo-1487014679447-9f8336841d58"),
-    order: 13,
-    visible: true,
-    featured: false,
-    aspect: "landscape",
-    row: 3,
-    client: "Forma Living",
-    year: "2026",
-  },
-  {
-    id: "project-14",
-    title: "Kinetic Launch Trailer",
-    category: "Video Production",
-    type: "video",
-    src: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-    video:
-      "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
-    image: unsplash("photo-1469474968028-56623f02e42e"),
-    order: 14,
-    visible: true,
+    id: "work-05",
+    title: "Nordik Horizon Spot",
+    category: "commercials",
+    image: unsplash("photo-1503376780353-7e6692767b70", 1040),
+    mediaType: "video",
+    displayOrder: 5,
     featured: true,
-    aspect: "cinema",
-    row: 3,
-    client: "Luma Studio",
+    visible: true,
+    aspect: "landscape",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "52% 55%",
+    column: 1,
+    client: "Nordik Mobility",
     year: "2026",
   },
   {
-    id: "project-15",
-    title: "Acoustic Form Close-Up",
-    category: "Product Stills",
-    type: "image",
-    src: unsplash("photo-1505740420928-5e560c06d30e", 760),
-    image: unsplash("photo-1505740420928-5e560c06d30e", 760),
-    order: 15,
+    id: "work-06",
+    title: "Minimal Objects Study",
+    category: "commercials",
+    image: unsplash("photo-1523275335684-37898b6baf30", 900),
+    mediaType: "image",
+    displayOrder: 6,
+    featured: true,
     visible: true,
+    aspect: "portrait",
+    widthVariant: "compact",
+    radiusVariant: "lg",
+    objectPosition: "48% 50%",
+    column: 2,
+    client: "Chronos",
+    year: "2026",
+  },
+  {
+    id: "work-07",
+    title: "Acoustic Form Close-Up",
+    category: "commercials",
+    image: unsplash("photo-1505740420928-5e560c06d30e", 960),
+    mediaType: "image",
+    displayOrder: 7,
     featured: false,
+    visible: true,
     aspect: "square",
-    row: 3,
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "50% 48%",
+    column: 0,
     client: "Solis Audio",
     year: "2026",
   },
   {
-    id: "project-16",
-    title: "Tide & Motion Commercial",
-    category: "Digital Campaign",
-    type: "image",
-    src: unsplash("photo-1518837695005-2083093ee35b"),
-    image: unsplash("photo-1518837695005-2083093ee35b"),
-    order: 16,
-    visible: true,
+    id: "work-08",
+    title: "Botanical Essence Cut",
+    category: "commercials",
+    image: unsplash("photo-1490750967868-88aa4486c946", 900),
+    mediaType: "video",
+    displayOrder: 8,
     featured: false,
-    aspect: "wide",
-    row: 3,
-    client: "Aether Surf",
+    visible: true,
+    aspect: "portrait",
+    widthVariant: "inset-right",
+    radiusVariant: "md",
+    objectPosition: "55% 40%",
+    column: 2,
+    client: "Kova Botanicals",
     year: "2025",
   },
+
+  // -------------------- 03. PAID SOCIAL CAMPAIGNS --------------------
   {
-    id: "project-17",
-    title: "Forest Canopy Treatment",
-    category: "Color Grading",
-    type: "image",
-    src: unsplash("photo-1441974231531-c6227db76b6e", 720),
-    image: unsplash("photo-1441974231531-c6227db76b6e", 720),
-    order: 17,
+    id: "work-09",
+    title: "Vespera Editorial Reel",
+    category: "paid-social",
+    image: unsplash("photo-1534528741775-53994a69daeb", 880),
+    mediaType: "video",
+    displayOrder: 9,
+    featured: true,
     visible: true,
-    featured: false,
+    aspect: "tall",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "50% 22%",
+    column: 1,
+    client: "Vespera Optics",
+    year: "2026",
+  },
+  {
+    id: "work-10",
+    title: "Aurelia Skincare Lookbook",
+    category: "paid-social",
+    image: unsplash("photo-1616394584738-fc6e612e71b9", 880),
+    mediaType: "image",
+    displayOrder: 10,
+    featured: true,
+    visible: true,
     aspect: "portrait",
-    row: 3,
+    widthVariant: "inset-left",
+    radiusVariant: "lg",
+    objectPosition: "50% 30%",
+    column: 0,
+    client: "Aurelia Lab",
+    year: "2026",
+  },
+  {
+    id: "work-11",
+    title: "Monochrome Silhouette",
+    category: "paid-social",
+    image: unsplash("photo-1515886657613-9f3515b0c78f", 860),
+    mediaType: "video",
+    displayOrder: 11,
+    featured: false,
+    visible: true,
+    aspect: "tall",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "50% 18%",
+    column: 2,
+    client: "Maison Noor",
+    year: "2026",
+  },
+  {
+    id: "work-12",
+    title: "Tide & Motion Teaser",
+    category: "paid-social",
+    image: unsplash("photo-1518837695005-2083093ee35b", 960),
+    mediaType: "image",
+    displayOrder: 12,
+    featured: false,
+    visible: true,
+    aspect: "wide",
+    widthVariant: "full",
+    radiusVariant: "md",
+    objectPosition: "45% 60%",
+    column: 1,
+    client: "Aether Surf",
+    year: "2026",
+  },
+
+  // -------------------- 04. CREATIVE DIRECTION --------------------
+  {
+    id: "work-13",
+    title: "Studio Lighting System",
+    category: "creative-direction",
+    image: unsplash("photo-1516035069371-29a1b244cc32", 960),
+    mediaType: "image",
+    displayOrder: 13,
+    featured: true,
+    visible: true,
+    aspect: "landscape",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "48% 52%",
+    column: 0,
+    client: "PSN Originals",
+    year: "2026",
+  },
+  {
+    id: "work-14",
+    title: "Coastal Architecture Study",
+    category: "creative-direction",
+    image: unsplash("photo-1487014679447-9f8336841d58", 960),
+    mediaType: "image",
+    displayOrder: 14,
+    featured: false,
+    visible: true,
+    aspect: "portrait",
+    widthVariant: "inset-right",
+    radiusVariant: "lg",
+    objectPosition: "50% 35%",
+    column: 2,
+    client: "Forma Living",
+    year: "2026",
+  },
+  {
+    id: "work-15",
+    title: "Forest Canopy Treatment",
+    category: "creative-direction",
+    image: unsplash("photo-1441974231531-c6227db76b6e", 960),
+    mediaType: "image",
+    displayOrder: 15,
+    featured: true,
+    visible: true,
+    aspect: "portrait",
+    widthVariant: "full",
+    radiusVariant: "xl",
+    objectPosition: "55% 45%",
+    column: 1,
     client: "Verdant Co.",
     year: "2026",
   },
   {
-    id: "project-18",
-    title: "High-Impact Cutdown",
-    category: "Performance Ads",
-    type: "video",
-    src: "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
-    video:
-      "https://storage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
-    image: unsplash("photo-1507525428034-b723cf961d3e"),
-    order: 18,
-    visible: true,
+    id: "work-16",
+    title: "Kinetic Horizon Grade",
+    category: "creative-direction",
+    image: unsplash("photo-1469474968028-56623f02e42e", 960),
+    mediaType: "video",
+    displayOrder: 16,
     featured: false,
+    visible: true,
+    aspect: "square",
+    widthVariant: "compact",
+    radiusVariant: "lg",
+    objectPosition: "40% 50%",
+    column: 0,
+    client: "Luma Studio",
+    year: "2026",
+  },
+  {
+    id: "work-17",
+    title: "Nocturne Motion Study",
+    category: "creative-direction",
+    image: unsplash("photo-1519681393784-d120267933ba", 960),
+    mediaType: "image",
+    displayOrder: 17,
+    featured: false,
+    visible: true,
     aspect: "landscape",
-    row: 3,
+    widthVariant: "full",
+    radiusVariant: "lg",
+    objectPosition: "50% 38%",
+    column: 2,
+    client: "Kinetix EV",
+    year: "2026",
+  },
+  {
+    id: "work-18",
+    title: "Sunlit Editorial Grade",
+    category: "creative-direction",
+    image: unsplash("photo-1507525428034-b723cf961d3e", 960),
+    mediaType: "video",
+    displayOrder: 18,
+    featured: false,
+    visible: true,
+    aspect: "square",
+    widthVariant: "inset-left",
+    radiusVariant: "xl",
+    objectPosition: "50% 62%",
+    column: 1,
     client: "Halo Tech",
     year: "2026",
   },
 ];
 
-/** Returns only publicly visible portfolio items sorted by admin `order`. */
+/** Returns publicly visible items sorted by admin `displayOrder`. */
 export function getVisiblePortfolioItems(
   items: readonly PortfolioItem[] = portfolioItems,
 ): PortfolioItem[] {
   return items
-    .filter((item) => item.visible)
-    .sort((a, b) => a.order - b.order);
-}
-
-/** Returns featured visible items sorted by `order`. */
-export function getFeaturedPortfolioItems(
-  items: readonly PortfolioItem[] = portfolioItems,
-): PortfolioItem[] {
-  return getVisiblePortfolioItems(items).filter((item) => item.featured);
+    .filter((item) => item.visible !== false)
+    .sort((a, b) => a.displayOrder - b.displayOrder);
 }
 
 /**
- * Distributes visible, ordered portfolio items into 3 balanced horizontal rows.
- * Respects explicit `row` assignments and round-robins any unassigned items so
- * future Admin Panel additions automatically flow into the marquee gallery.
+ * Distributes sorted items into N balanced vertical columns while preserving
+ * top-to-bottom chapter progression for scroll-linked category coordination.
  */
-export function getPortfolioRows(
+export function getPortfolioColumns(
   items: readonly PortfolioItem[] = portfolioItems,
-): [PortfolioItem[], PortfolioItem[], PortfolioItem[]] {
-  const visible = getVisiblePortfolioItems(items);
-  const rows: [PortfolioItem[], PortfolioItem[], PortfolioItem[]] = [[], [], []];
+  columnCount: 2 | 3 = 3,
+): PortfolioItem[][] {
+  const ordered = getVisiblePortfolioItems(items);
+  const cols: PortfolioItem[][] = Array.from({ length: columnCount }, () => []);
 
-  visible.forEach((item, index) => {
-    const targetRow = item.row ? item.row - 1 : index % 3;
-    rows[targetRow]!.push(item);
+  ordered.forEach((item, idx) => {
+    const lane =
+      columnCount === 3 && item.column !== undefined
+        ? item.column
+        : idx % columnCount;
+    cols[lane]!.push(item);
   });
 
-  return rows;
+  return cols;
+}
+
+/** Returns items belonging to a single category sorted by `displayOrder`. */
+export function getItemsByCategory(
+  category: PortfolioCategoryId,
+  items: readonly PortfolioItem[] = portfolioItems,
+): PortfolioItem[] {
+  return getVisiblePortfolioItems(items).filter(
+    (item) => item.category === category,
+  );
 }

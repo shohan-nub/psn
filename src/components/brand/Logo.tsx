@@ -22,9 +22,11 @@ export function Logo({ size = "sm", decorative = false, className }: LogoProps) 
       alt={decorative ? "" : "PSN Studio"}
       width={731}
       height={258}
-      unoptimized
+      sizes={lg ? "(min-width: 1024px) 142px, (min-width: 640px) 131px, 102px" : "(min-width: 640px) 85px, 74px"}
+      quality={95}
+      priority={lg}
       loading="eager"
-      fetchPriority="high"
+      fetchPriority={lg ? "high" : "auto"}
       className={cn(
         "block w-auto shrink-0 select-none object-contain",
         lg ? "h-[36px] sm:h-[46px] lg:h-[50px]" : "h-[26px] sm:h-[30px]",

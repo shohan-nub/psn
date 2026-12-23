@@ -22,6 +22,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { type ClassValue, clsx } from "clsx";
 import { animate, motion, type Transition, useAnimation, useInView, useMotionValue, useMotionValueEvent, useReducedMotion, useTransform, type Variants } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { useHydratedReducedMotion } from "@/lib/motion";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -45,23 +46,13 @@ interface ArrowRightIconProps extends React.HTMLAttributes<HTMLSpanElement> {
   strokeWidth?: number | string;
 }
 
-const PATH_VARIANTS: Variants = {
-  normal: { d: "M5 12h14" },
+const ARROW_GROUP_VARIANTS: Variants = {
+  normal: { x: 0 },
   animate: {
-    d: ["M5 12h14", "M5 12h9", "M5 12h14"],
+    x: [0, 3.5, 0],
     transition: {
       duration: 0.4,
-    },
-  },
-};
-
-const SECONDARY_PATH_VARIANTS: Variants = {
-  normal: { d: "m12 5 7 7-7 7", translateX: 0 },
-  animate: {
-    d: "m12 5 7 7-7 7",
-    translateX: [0, -3, 0],
-    transition: {
-      duration: 0.4,
+      ease: [0.22, 1, 0.36, 1],
     },
   },
 };
@@ -133,7 +124,7 @@ const ArrowRightIcon = forwardRef<ArrowRightIconHandle, ArrowRightIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
@@ -150,16 +141,10 @@ const ArrowRightIcon = forwardRef<ArrowRightIconHandle, ArrowRightIconProps>(
           width={size}
           xmlns="http://www.w3.org/2000/svg"
         >
-          <motion.path
-            animate={controls}
-            d="M5 12h14"
-            variants={PATH_VARIANTS}
-          />
-          <motion.path
-            animate={controls}
-            d="m12 5 7 7-7 7"
-            variants={SECONDARY_PATH_VARIANTS}
-          />
+          <motion.g animate={controls} initial="normal" variants={ARROW_GROUP_VARIANTS}>
+            <path d="M5 12h14" />
+            <path d="m12 5 7 7-7 7" />
+          </motion.g>
         </svg>
       </span>
     );
@@ -194,13 +179,9 @@ const HAND_TRANSITION: Transition = {
 const HAND_VARIANTS: Variants = {
   normal: {
     rotate: 0,
-    originX: "0%",
-    originY: "100%",
   },
   animate: {
     rotate: 360,
-    originX: "0%",
-    originY: "100%",
   },
 };
 
@@ -212,13 +193,9 @@ const MINUTE_HAND_TRANSITION: Transition = {
 const MINUTE_HAND_VARIANTS: Variants = {
   normal: {
     rotate: 0,
-    originX: "0%",
-    originY: "100%",
   },
   animate: {
     rotate: 45,
-    originX: "0%",
-    originY: "100%",
   },
 };
 
@@ -289,7 +266,7 @@ const ClockIcon = forwardRef<ClockIconHandle, ClockIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
@@ -310,6 +287,7 @@ const ClockIcon = forwardRef<ClockIconHandle, ClockIconProps>(
           <motion.line
             animate={controls}
             initial="normal"
+            style={{ transformOrigin: "12px 12px" }}
             transition={HAND_TRANSITION}
             variants={HAND_VARIANTS}
             x1="12"
@@ -320,6 +298,7 @@ const ClockIcon = forwardRef<ClockIconHandle, ClockIconProps>(
           <motion.line
             animate={controls}
             initial="normal"
+            style={{ transformOrigin: "12px 12px" }}
             transition={MINUTE_HAND_TRANSITION}
             variants={MINUTE_HAND_VARIANTS}
             x1="12"
@@ -552,7 +531,7 @@ const FILE_TEXT = forwardRef<FileTextIconHandle, FileTextIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
@@ -570,10 +549,10 @@ const FILE_TEXT = forwardRef<FileTextIconHandle, FileTextIconProps>(
           variants={{
             normal: { scale: 1 },
             animate: {
-              scale: 1.05,
+              scale: [1, 1.06, 1],
               transition: {
-                duration: 0.3,
-                ease: "easeOut",
+                duration: 0.45,
+                ease: [0.22, 1, 0.36, 1],
               },
             },
           }}
@@ -583,68 +562,28 @@ const FILE_TEXT = forwardRef<FileTextIconHandle, FileTextIconProps>(
         >
           <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
           <path d="M14 2v4a2 2 0 0 0 2 2h4" />
-
           <motion.path
             d="M10 9H8"
-            stroke="currentColor"
-            strokeWidth={strokeWidth ?? 2}
+            style={{ transformOrigin: "8px 9px" }}
             variants={{
-              normal: {
-                pathLength: 1,
-                x1: 8,
-                x2: 10,
-              },
-              animate: {
-                pathLength: [1, 0, 1],
-                x1: [8, 10, 8],
-                x2: [10, 10, 10],
-                transition: {
-                  duration: 0.7,
-                  delay: 0.3,
-                },
-              },
+              normal: { scaleX: 1, opacity: 1 },
+              animate: { scaleX: [1, 0.25, 1], opacity: [1, 0.45, 1], transition: { duration: 0.55, delay: 0.1 } },
             }}
           />
           <motion.path
             d="M16 13H8"
-            stroke="currentColor"
-            strokeWidth={strokeWidth ?? 2}
+            style={{ transformOrigin: "8px 13px" }}
             variants={{
-              normal: {
-                pathLength: 1,
-                x1: 8,
-                x2: 16,
-              },
-              animate: {
-                pathLength: [1, 0, 1],
-                x1: [8, 16, 8],
-                x2: [16, 16, 16],
-                transition: {
-                  duration: 0.7,
-                  delay: 0.5,
-                },
-              },
+              normal: { scaleX: 1, opacity: 1 },
+              animate: { scaleX: [1, 0.25, 1], opacity: [1, 0.45, 1], transition: { duration: 0.55, delay: 0.2 } },
             }}
           />
           <motion.path
             d="M16 17H8"
-            stroke="currentColor"
-            strokeWidth={strokeWidth ?? 2}
+            style={{ transformOrigin: "8px 17px" }}
             variants={{
-              normal: {
-                pathLength: 1,
-                x1: 8,
-                x2: 16,
-              },
-              animate: {
-                pathLength: [1, 0, 1],
-                x1: [8, 16, 8],
-                x2: [16, 16, 16],
-                transition: {
-                  duration: 0.7,
-                  delay: 0.7,
-                },
-              },
+              normal: { scaleX: 1, opacity: 1 },
+              animate: { scaleX: [1, 0.25, 1], opacity: [1, 0.45, 1], transition: { duration: 0.55, delay: 0.3 } },
             }}
           />
         </motion.svg>
@@ -673,19 +612,22 @@ interface FlameIconProps extends React.HTMLAttributes<HTMLSpanElement> {
   strokeWidth?: number | string;
 }
 
-const PATH_VARIANTS: Variants = {
+const FLAME_VARIANTS: Variants = {
   normal: {
-    pathLength: 1,
+    scaleX: 1,
+    scaleY: 1,
+    y: 0,
     opacity: 1,
-    pathOffset: 0,
   },
   animate: {
-    opacity: [0, 1],
-    pathLength: [0, 1],
+    scaleX: [0.94, 1.05, 0.98, 1],
+    scaleY: [0.84, 1.1, 0.96, 1],
+    y: [1.5, -1, 0],
+    opacity: [0.6, 1],
     transition: {
-      delay: 0.1,
-      duration: 0.4,
-      opacity: { duration: 0.1, delay: 0.1 },
+      delay: 0.08,
+      duration: 0.55,
+      ease: [0.22, 1, 0.36, 1],
     },
   },
 };
@@ -757,31 +699,32 @@ const FlameIcon = forwardRef<FlameIconHandle, FlameIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
         {...props}
       >
-        <svg
+        <motion.svg
+          animate={controls}
           fill="none"
           height={size}
+          initial="normal"
           stroke="currentColor"
           strokeLinecap="round"
           strokeLinejoin="round"
           strokeWidth={strokeWidth ?? 2}
+          style={{ transformOrigin: "50% 85%" }}
+          variants={FLAME_VARIANTS}
           viewBox="0 0 24 24"
           width={size}
           xmlns="http://www.w3.org/2000/svg"
         >
-          <motion.path
-            animate={controls}
+          <path
             d="M8.9 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"
             fill="none"
-            initial="normal"
-            variants={PATH_VARIANTS}
           />
-        </svg>
+        </motion.svg>
       </span>
     );
   }
@@ -937,15 +880,15 @@ interface SparklesIconProps extends React.HTMLAttributes<HTMLSpanElement> {
 
 const SPARKLE_VARIANTS: Variants = {
   initial: {
-    y: 0,
-    fill: "none",
+    scale: 1,
+    rotate: 0,
   },
   hover: {
-    y: [0, -1, 0, 0],
-    fill: "currentColor",
+    scale: [1, 1.14, 0.96, 1],
+    rotate: [0, 10, -5, 0],
     transition: {
-      duration: 1,
-      bounce: 0.3,
+      duration: 0.75,
+      ease: [0.22, 1, 0.36, 1],
     },
   },
 };
@@ -953,19 +896,14 @@ const SPARKLE_VARIANTS: Variants = {
 const STAR_VARIANTS: Variants = {
   initial: {
     opacity: 1,
-    x: 0,
-    y: 0,
   },
-  blink: () => ({
-    opacity: [0, 1, 0, 0, 0, 0, 1],
+  blink: {
+    opacity: [1, 0.25, 1, 0.35, 1],
     transition: {
-      duration: 2,
-      type: "spring",
-      stiffness: 70,
-      damping: 10,
-      mass: 0.4,
+      duration: 0.9,
+      ease: "easeInOut",
     },
-  }),
+  },
 };
 
 const SparklesIcon = forwardRef<SparklesIconHandle, SparklesIconProps>(
@@ -1044,7 +982,7 @@ const SparklesIcon = forwardRef<SparklesIconHandle, SparklesIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
@@ -1064,28 +1002,16 @@ const SparklesIcon = forwardRef<SparklesIconHandle, SparklesIconProps>(
           <motion.path
             animate={sparkleControls}
             d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"
+            initial="initial"
+            style={{ transformOrigin: "12px 12px" }}
             variants={SPARKLE_VARIANTS}
           />
-          <motion.path
-            animate={starControls}
-            d="M20 3v4"
-            variants={STAR_VARIANTS}
-          />
-          <motion.path
-            animate={starControls}
-            d="M22 5h-4"
-            variants={STAR_VARIANTS}
-          />
-          <motion.path
-            animate={starControls}
-            d="M4 17v2"
-            variants={STAR_VARIANTS}
-          />
-          <motion.path
-            animate={starControls}
-            d="M5 18H3"
-            variants={STAR_VARIANTS}
-          />
+          <motion.g animate={starControls} initial="initial" variants={STAR_VARIANTS}>
+            <path d="M20 3v4" />
+            <path d="M22 5h-4" />
+            <path d="M4 17v2" />
+            <path d="M5 18H3" />
+          </motion.g>
         </svg>
       </span>
     );
@@ -1249,56 +1175,21 @@ interface TrendingUpIconProps extends React.HTMLAttributes<HTMLSpanElement> {
   strokeWidth?: number | string;
 }
 
-const SVG_VARIANTS: Variants = {
-  animate: {
+const TREND_SVG_VARIANTS: Variants = {
+  normal: {
     x: 0,
     y: 0,
-    translateX: [0, 2, 0],
-    translateY: [0, -2, 0],
+    scale: 1,
+    opacity: 1,
+  },
+  animate: {
+    x: [0, -1.5, 2, 0],
+    y: [0, 1.5, -2, 0],
+    scale: [0.92, 1.08, 1],
+    opacity: [0.55, 1],
     transition: {
       duration: 0.5,
-    },
-  },
-};
-
-const PATH_VARIANTS: Variants = {
-  normal: {
-    opacity: 1,
-    pathLength: 1,
-    transition: {
-      duration: 0.4,
-      opacity: { duration: 0.1 },
-    },
-  },
-  animate: {
-    opacity: [0, 1],
-    pathLength: [0, 1],
-    pathOffset: [1, 0],
-    transition: {
-      duration: 0.4,
-      opacity: { duration: 0.1 },
-    },
-  },
-};
-
-const ARROW_VARIANTS: Variants = {
-  normal: {
-    opacity: 1,
-    pathLength: 1,
-    transition: {
-      delay: 0.3,
-      duration: 0.3,
-      opacity: { duration: 0.1, delay: 0.3 },
-    },
-  },
-  animate: {
-    opacity: [0, 1],
-    pathLength: [0, 1],
-    pathOffset: [0.5, 0],
-    transition: {
-      delay: 0.3,
-      duration: 0.3,
-      opacity: { duration: 0.1, delay: 0.3 },
+      ease: [0.22, 1, 0.36, 1],
     },
   },
 };
@@ -1370,7 +1261,7 @@ const TrendingUpIcon = forwardRef<TrendingUpIconHandle, TrendingUpIconProps>(
     return (
       <span
         ref={wrap}
-        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [&>svg]:size-full", className)}
+        className={cn("inline-grid size-6 shrink-0 place-items-center align-middle [contain:layout_style_paint] [&>svg]:size-full", className)}
         style={size ? { width: size, height: size, ...style } : style}
         onMouseEnter={hosted ? undefined : handleMouseEnter}
         onMouseLeave={hosted ? undefined : handleMouseLeave}
@@ -1385,23 +1276,13 @@ const TrendingUpIcon = forwardRef<TrendingUpIconHandle, TrendingUpIconProps>(
           strokeLinecap="round"
           strokeLinejoin="round"
           strokeWidth={strokeWidth ?? 2}
-          variants={SVG_VARIANTS}
+          variants={TREND_SVG_VARIANTS}
           viewBox="0 0 24 24"
           width={size}
           xmlns="http://www.w3.org/2000/svg"
         >
-          <motion.polyline
-            animate={controls}
-            initial="normal"
-            points="22 7 13.5 15.5 8.5 10.5 2 17"
-            variants={PATH_VARIANTS}
-          />
-          <motion.polyline
-            animate={controls}
-            initial="normal"
-            points="16 7 22 7 22 13"
-            variants={ARROW_VARIANTS}
-          />
+          <polyline points="22 7 13.5 15.5 8.5 10.5 2 17" />
+          <polyline points="16 7 22 7 22 13" />
         </motion.svg>
       </span>
     );
@@ -1538,7 +1419,11 @@ const format = (n: number, decimals: number) =>
     maximumFractionDigits: decimals,
   });
 
-/** One stat chip: the number counts up on a motion value once `run` turns on. */
+/**
+ * One stat chip: reserves the exact final number width up-front and writes
+ * formatted digits directly to a DOM ref so counting up produces zero React
+ * re-renders and zero inline paragraph reflows.
+ */
 function StatChip({
   stat,
   run,
@@ -1551,16 +1436,32 @@ function StatChip({
   delay: number;
 }) {
   const decimals = stat.decimals ?? 0;
+  const finalText = React.useMemo(
+    () => `${stat.prefix ?? ""}${format(stat.value, decimals)}${stat.suffix ?? ""}`,
+    [stat.prefix, stat.value, decimals, stat.suffix],
+  );
+  const initialText = React.useMemo(
+    () => `${stat.prefix ?? ""}${format(0, decimals)}${stat.suffix ?? ""}`,
+    [stat.prefix, decimals, stat.suffix],
+  );
   const value = useMotionValue(0);
-  const [text, setText] = React.useState(() => format(0, decimals));
+  const liveRef = React.useRef<HTMLSpanElement>(null);
+  const lastWritten = React.useRef<string>(still ? finalText : initialText);
   const [playing, setPlaying] = React.useState(false);
-  useMotionValueEvent(value, "change", (v) => setText(format(v, decimals)));
+
+  useMotionValueEvent(value, "change", (v) => {
+    const next = `${stat.prefix ?? ""}${format(v, decimals)}${stat.suffix ?? ""}`;
+    if (next === lastWritten.current) return;
+    lastWritten.current = next;
+    if (liveRef.current) liveRef.current.textContent = next;
+  });
 
   React.useEffect(() => {
     if (!run) return;
     if (still) {
       value.set(stat.value);
-      setText(format(stat.value, decimals));
+      lastWritten.current = finalText;
+      if (liveRef.current) liveRef.current.textContent = finalText;
       return;
     }
     const controls = animate(value, stat.value, {
@@ -1569,13 +1470,13 @@ function StatChip({
       ease: EASE,
     });
     const on = window.setTimeout(() => setPlaying(true), delay * 1000);
-    const off = window.setTimeout(() => setPlaying(false), delay * 1000 + 1100);
+    const off = window.setTimeout(() => setPlaying(false), delay * 1000 + 950);
     return () => {
       controls.stop();
       window.clearTimeout(on);
       window.clearTimeout(off);
     };
-  }, [run, still, stat.value, decimals, delay, value]);
+  }, [run, still, stat.value, finalText, delay, value]);
 
   const Icon = stat.icon ? ICONS[stat.icon] : null;
   return (
@@ -1587,10 +1488,13 @@ function StatChip({
           strokeWidth={2.25}
         />
       )}
-      <span className="tabular-nums">
-        {stat.prefix}
-        {text}
-        {stat.suffix}
+      <span className="inline-grid tabular-nums [contain:layout_style]">
+        <span aria-hidden className="invisible col-start-1 row-start-1 select-none">
+          {finalText}
+        </span>
+        <span ref={liveRef} className="col-start-1 row-start-1 text-right">
+          {still ? finalText : initialText}
+        </span>
       </span>
     </span>
   );
@@ -1675,17 +1579,18 @@ function LiquidNote({
   const [size, setSize] = React.useState({ w: 160, h: 36 });
   const [mounted, setMounted] = React.useState(false);
 
-  React.useLayoutEffect(() => {
-    const m = measure.current;
-    if (m) setSize({ w: Math.min(NOTE_MAX, m.offsetWidth), h: m.offsetHeight });
-  }, [note]);
-  // Where the note would be cut off (the screen's edge, or the nearest box that
-  // clips it, like a narrow phone frame), it slides in toward the middle, just far
-  // enough to stay 8px inside. Where it fits, as on a desktop, it stays centred.
   const [shift, setShift] = React.useState(0);
+  // Defer DOM geometry measurement strictly until the user actually opens a
+  // badge note (zero forced synchronous layout reads on card mount or scroll).
   React.useLayoutEffect(() => {
     if (!open) return;
-    const host = measure.current?.parentElement;
+    const m = measure.current;
+    const nextW = m ? Math.min(NOTE_MAX, m.offsetWidth) : size.w;
+    const nextH = m ? m.offsetHeight : size.h;
+    if (nextW !== size.w || nextH !== size.h) {
+      setSize({ w: nextW, h: nextH });
+    }
+    const host = m?.parentElement;
     if (!host) return;
     let lo = 0;
     let hi = document.documentElement.clientWidth;
@@ -1700,11 +1605,11 @@ function LiquidNote({
     }
     const c = host.getBoundingClientRect();
     const mid = c.left + c.width / 2;
-    const half = Math.max(size.w, radius * 2) / 2;
+    const half = Math.max(nextW, radius * 2) / 2;
     const left = lo + 8 - (mid - half);
     const right = hi - 8 - (mid + half);
     setShift(left > 0 ? left : right < 0 ? right : 0);
-  }, [open, size.w, radius]);
+  }, [open, note, size.w, size.h, radius]);
 
   React.useEffect(() => {
     if (open) setMounted(true);
@@ -1810,11 +1715,18 @@ function Badge({
   React.useLayoutEffect(() => {
     const el = disc.current;
     if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(() => setDiscRadius(el.offsetWidth / 2));
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w && w > 0) {
+        const nextR = Math.round((w / 2) * 2) / 2;
+        setDiscRadius((prev) => (prev === nextR ? prev : nextR));
+      }
+    });
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
   const R = 30;
+  const CIRCUMFERENCE = 2 * Math.PI * R;
 
   return (
     <motion.li variants={pop} className={cn("relative flex min-w-0 flex-1 justify-center", open && "z-20")}>
@@ -1826,8 +1738,6 @@ function Badge({
         onPointerLeave={() => setOpen(false)}
         onFocus={() => setOpen(true)}
         onBlur={() => setOpen(false)}
-        whileHover={still ? undefined : { y: -4 }}
-        whileTap={still ? undefined : { scale: 0.94 }}
         transition={POP}
         className="group/badge flex w-full cursor-pointer flex-col items-center gap-2.5 rounded-2xl pb-1 pt-2 outline-none focus-visible:ring-2 focus-visible:ring-[#24500B]/40"
       >
@@ -1845,19 +1755,37 @@ function Badge({
             )}
           />
           {!earned && (
-            <svg viewBox="0 0 64 64" aria-hidden className="absolute inset-0 -rotate-90">
-              <circle cx="32" cy="32" r={R} fill="none" strokeWidth="3" className="stroke-[#142D0B]/[0.1]" />
-              <motion.circle
+            <svg
+              viewBox="0 0 64 64"
+              aria-hidden
+              className="pointer-events-none absolute inset-0 -rotate-90 [contain:strict]"
+            >
+              <circle
+                cx="32"
+                cy="32"
+                r={R}
+                fill="none"
+                strokeWidth="3"
+                className="stroke-[#142D0B]/[0.1]"
+              />
+              <circle
                 cx="32"
                 cy="32"
                 r={R}
                 fill="none"
                 strokeWidth="3"
                 strokeLinecap="round"
+                strokeDasharray={CIRCUMFERENCE}
                 className="stroke-[#24500B]"
-                initial={{ pathLength: still ? progress : 0 }}
-                animate={{ pathLength: shown ? progress : 0 }}
-                transition={{ duration: 1.1, delay: still ? 0 : 0.6 + index * 0.08, ease: EASE }}
+                style={{
+                  strokeDashoffset:
+                    shown || still
+                      ? CIRCUMFERENCE * (1 - progress)
+                      : CIRCUMFERENCE,
+                  transition: still
+                    ? "none"
+                    : `stroke-dashoffset 1.1s cubic-bezier(0.22, 1, 0.36, 1) ${0.6 + index * 0.08}s`,
+                }}
               />
             </svg>
           )}
@@ -1923,9 +1851,7 @@ export const RecapCard = React.forwardRef<HTMLDivElement, RecapCardProps>(
     const ref = React.useRef<HTMLDivElement>(null);
     React.useImperativeHandle(forwardedRef, () => ref.current as HTMLDivElement);
     const inView = useInView(ref, { once: true, amount: 0.12 });
-    const reducedMotion = useReducedMotion();
-    const [still, setStill] = React.useState(false);
-    React.useEffect(() => setStill(!!reducedMotion), [reducedMotion]);
+    const still = useHydratedReducedMotion();
     const shown = still || inView;
     const [hoverAction, setHoverAction] = React.useState(false);
 
@@ -1948,7 +1874,7 @@ export const RecapCard = React.forwardRef<HTMLDivElement, RecapCardProps>(
       <div
         ref={ref}
         className={cn(
-          "@container relative flex w-full flex-col justify-between rounded-[28px] border border-[#030903]/[0.08] bg-[#FAFBF8] p-7 text-[#030903] sm:rounded-[32px] sm:p-8",
+          "@container relative flex w-full flex-col justify-between rounded-[28px] border border-[#030903]/[0.08] bg-[#FAFBF8] p-7 text-[#030903] [contain:layout_style] sm:rounded-[32px] sm:p-8",
           className,
         )}
       >

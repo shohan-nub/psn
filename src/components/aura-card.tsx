@@ -22,6 +22,13 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { type ClassValue, clsx } from "clsx";
 import { AnimatePresence, motion, type Transition, useAnimation, useInView, useReducedMotion, type Variants } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { useHydratedReducedMotion } from "@/lib/motion";
+import {
+  isFastScrolling,
+  nudgeWebGLQueue,
+  scheduleWebGLInit,
+  subscribeFastScroll,
+} from "@/lib/webgl";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -1876,17 +1883,21 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
     },
     ref,
   ) {
-    const reducedMotion = useReducedMotion();
-    const [still, setStill] = React.useState(false);
-    React.useEffect(() => setStill(!!reducedMotion), [reducedMotion]);
+    const still = useHydratedReducedMotion();
     const id = React.useId();
     const root = React.useRef<HTMLDivElement>(null);
     React.useImperativeHandle(ref, () => root.current!);
     const canvas = React.useRef<HTMLCanvasElement>(null);
     const rows = React.useRef<(HTMLDivElement | null)[]>([]);
     const seen = useInView(root, { once: true, amount: 0.15 });
-    const visible = useInView(root, { amount: 0.02 });
     const shown = seen || still;
+    // Ref-based visibility & fast-scroll tracking eliminates React re-renders
+    // when scrolling rapidly past AuraCard, while debouncing the command-palette
+    // typing demo so it never mounts/tears down mid-flick.
+    const visibleRef = React.useRef(false);
+    const initNearRef = React.useRef(false);
+    const fastScrollRef = React.useRef(false);
+    const [typingActive, setTypingActive] = React.useState(false);
 
     const paletteCache = React.useMemo(
       () => ({
@@ -1911,8 +1922,6 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
       paletteDirty.current = true;
     }, [paletteCache, noise, grain, ripple]);
 
-    const visibleRef = React.useRef(visible);
-    visibleRef.current = visible;
     const stillRef = React.useRef(still);
     stillRef.current = still;
     const startLoopRef = React.useRef<(() => void) | null>(null);
@@ -1927,6 +1936,94 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
     });
     const wave = React.useRef({ x: 0, y: 0, at: -1 });
     const clock = React.useRef({ t: 0, now: 0, last: 0 });
+
+    const syncWebGLLoop = React.useCallback(() => {
+      if (
+        stillRef.current ||
+        !visibleRef.current ||
+        fastScrollRef.current ||
+        document.hidden
+      ) {
+        stopLoopRef.current?.();
+      } else {
+        startLoopRef.current?.();
+      }
+    }, []);
+
+    React.useEffect(() => {
+      const node = root.current;
+      if (!node || typeof IntersectionObserver === "undefined") {
+        visibleRef.current = true;
+        initNearRef.current = true;
+        setTypingActive(true);
+        nudgeWebGLQueue();
+        syncWebGLLoop();
+        return;
+      }
+
+      let typingTimer = 0;
+      const syncTyping = () => {
+        if (typingTimer) {
+          window.clearTimeout(typingTimer);
+          typingTimer = 0;
+        }
+        const want = visibleRef.current && !fastScrollRef.current;
+        if (!want) {
+          // Only stop typing once card stays out of view / fast-scrolling for
+          // >220ms so brief rapid flicks don't churn DOM children mid-scroll.
+          typingTimer = window.setTimeout(() => {
+            typingTimer = 0;
+            if (!visibleRef.current || fastScrollRef.current) {
+              setTypingActive(false);
+            }
+          }, 220);
+          return;
+        }
+        typingTimer = window.setTimeout(() => {
+          typingTimer = 0;
+          if (visibleRef.current && !fastScrollRef.current) {
+            setTypingActive(true);
+          }
+        }, 220);
+      };
+
+      const ioVis = new IntersectionObserver(
+        ([entry]) => {
+          const next = !!entry?.isIntersecting;
+          if (visibleRef.current === next) return;
+          visibleRef.current = next;
+          if (next) nudgeWebGLQueue();
+          syncWebGLLoop();
+          syncTyping();
+        },
+        { threshold: 0.02 },
+      );
+      const ioNear = new IntersectionObserver(
+        ([entry]) => {
+          const next = !!entry?.isIntersecting;
+          if (initNearRef.current === next) return;
+          initNearRef.current = next;
+          if (next) nudgeWebGLQueue();
+        },
+        { rootMargin: "140px 0px", threshold: 0.01 },
+      );
+
+      fastScrollRef.current = isFastScrolling();
+      const unsubFast = subscribeFastScroll((fast) => {
+        fastScrollRef.current = fast;
+        syncWebGLLoop();
+        syncTyping();
+      });
+
+      ioVis.observe(node);
+      ioNear.observe(node);
+      return () => {
+        if (typingTimer) window.clearTimeout(typingTimer);
+        unsubFast();
+        ioVis.disconnect();
+        ioNear.disconnect();
+      };
+    }, [syncWebGLLoop]);
 
     /** Start a wave at a point in the card, in pixels from its top left. */
     const pulse = React.useCallback((x: number, y: number) => {
@@ -1948,161 +2045,241 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
       [pulse],
     );
 
-    // Compile WebGL ONCE on mount (zero shader recompilation or leaks on scroll).
+    // Schedule WebGL context creation sequentially on an idle slice (never
+    // mid-scroll or simultaneously with SpatialGallery), showing a matching
+    // CSS aura backdrop immediately so there is zero blank flash or stall.
     React.useEffect(() => {
       const el = canvas.current;
       if (!el) return;
-      const gl = el.getContext("webgl", {
-        antialias: false,
-        premultipliedAlpha: false,
-        depth: false,
-        stencil: false,
-      });
-      if (!gl) {
-        el.style.background = `radial-gradient(70% 55% at 95% 95%, ${accent}, transparent 70%), radial-gradient(120% 90% at 10% 100%, ${colors[0]}, ${colors[1]} 30%, ${colors[2]} 50%, #fff 75%)`;
-        return;
-      }
-      const compile = (type: number, src: string) => {
-        const s = gl.createShader(type)!;
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        return s;
-      };
-      const vs = compile(gl.VERTEX_SHADER, VERTEX);
-      const fs = compile(gl.FRAGMENT_SHADER, FRAGMENT);
-      const prog = gl.createProgram()!;
-      gl.attachShader(prog, vs);
-      gl.attachShader(prog, fs);
-      gl.linkProgram(prog);
-      gl.deleteShader(vs);
-      gl.deleteShader(fs);
-      gl.useProgram(prog);
-      const buf = gl.createBuffer();
-      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-      gl.bufferData(
-        gl.ARRAY_BUFFER,
-        new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
-        gl.STATIC_DRAW,
-      );
-      const at = gl.getAttribLocation(prog, "p");
-      gl.enableVertexAttribArray(at);
-      gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
-      const u = (n: string) => gl.getUniformLocation(prog, n);
-      const U = {
-        r: u("r"),
-        t: u("t"),
-        now: u("now"),
-        warp: u("warp"),
-        grain: u("grain"),
-        ripple: u("ripple"),
-        m: u("m"),
-        rp: u("rp"),
-        c0: u("c0"),
-        c1: u("c1"),
-        c2: u("c2"),
-        c3: u("c3"),
-        ca: u("ca"),
-      };
 
-      let cw = 1;
-      let ch = 1;
-      const syncSize = () => {
-        const dpr = Math.min(1.0, window.devicePixelRatio || 1);
-        const w = el.clientWidth;
-        const h = el.clientHeight;
-        if (w <= 0 || h <= 0) return;
-        cw = Math.max(1, Math.round(w * dpr));
-        ch = Math.max(1, Math.round(h * dpr));
-        if (el.width !== cw || el.height !== ch) {
-          el.width = cw;
-          el.height = ch;
-        }
-        gl.viewport(0, 0, cw, ch);
-      };
-
-      const syncStatic = () => {
-        const p = params.current;
-        gl.uniform1f(U.warp, p.noise);
-        gl.uniform1f(U.grain, p.grain);
-        gl.uniform1f(U.ripple, p.ripple);
-        gl.uniform3fv(U.c0, p.palette.c0);
-        gl.uniform3fv(U.c1, p.palette.c1);
-        gl.uniform3fv(U.c2, p.palette.c2);
-        gl.uniform3fv(U.c3, p.palette.c3);
-        gl.uniform3fv(U.ca, p.palette.ca);
-        paletteDirty.current = false;
-      };
-
-      const draw = () => {
-        if (gl.isContextLost()) return;
-        if (paletteDirty.current) syncStatic();
-        const ptr = pointer.current;
-        const wv = wave.current;
-        gl.uniform2f(U.r, cw, ch);
-        gl.uniform1f(U.t, clock.current.t);
-        gl.uniform1f(U.now, clock.current.now);
-        gl.uniform2f(U.m, ptr.x, ptr.y);
-        gl.uniform3f(U.rp, wv.x, wv.y, wv.at);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      };
-
+      let disposed = false;
+      let pollRaf = 0;
       let raf = 0;
-      const canRun = () => !stillRef.current && visibleRef.current && !document.hidden;
-      const frame = (ms: number) => {
-        raf = 0;
-        if (!canRun()) return;
-        const dt = Math.min(0.05, Math.max(0, (ms - clock.current.last) / 1000));
-        clock.current.last = ms;
-        clock.current.now += dt;
-        clock.current.t += dt * params.current.speed;
-        const ptr = pointer.current;
-        const k = 1 - Math.exp(-dt * 3);
-        ptr.x += (ptr.tx - ptr.x) * k;
-        ptr.y += (ptr.ty - ptr.y) * k;
-        draw();
-        raf = requestAnimationFrame(frame);
+      let gl: WebGLRenderingContext | null = null;
+      let prog: WebGLProgram | null = null;
+      let buf: WebGLBuffer | null = null;
+      let ro: ResizeObserver | null = null;
+      let onVisibility: (() => void) | null = null;
+
+      const applyCssFallback = () => {
+        el.style.background = `radial-gradient(70% 55% at 95% 95%, ${accent}, transparent 70%), radial-gradient(120% 90% at 10% 100%, ${colors[0]}, ${colors[1]} 30%, ${colors[2]} 50%, #fff 75%)`;
       };
-      const start = () => {
-        if (raf || !canRun()) return;
-        clock.current.last = performance.now();
-        raf = requestAnimationFrame(frame);
-      };
-      const stop = () => {
-        if (!raf) return;
-        cancelAnimationFrame(raf);
-        raf = 0;
+      // Show matching CSS gradient immediately while waiting for idle WebGL init.
+      applyCssFallback();
+
+      const initWebGL = () => {
+        if (disposed) return;
+        gl = el.getContext("webgl", {
+          antialias: false,
+          premultipliedAlpha: false,
+          depth: false,
+          stencil: false,
+        });
+        if (!gl) return;
+        const ctx = gl;
+        const parallelExt = ctx.getExtension("KHR_parallel_shader_compile") as
+          | { COMPLETION_STATUS_KHR: number }
+          | null;
+
+        const compile = (type: number, src: string) => {
+          const s = ctx.createShader(type);
+          if (!s) return null;
+          ctx.shaderSource(s, src);
+          ctx.compileShader(s);
+          return s;
+        };
+        const vs = compile(ctx.VERTEX_SHADER, VERTEX);
+        const fs = compile(ctx.FRAGMENT_SHADER, FRAGMENT);
+        prog = ctx.createProgram();
+        if (!vs || !fs || !prog) {
+          if (vs) ctx.deleteShader(vs);
+          if (fs) ctx.deleteShader(fs);
+          if (prog) ctx.deleteProgram(prog);
+          prog = null;
+          return;
+        }
+        const program = prog;
+        ctx.attachShader(program, vs);
+        ctx.attachShader(program, fs);
+        ctx.linkProgram(program);
+        ctx.deleteShader(vs);
+        ctx.deleteShader(fs);
+
+        const finishInit = () => {
+          if (disposed || ctx.isContextLost()) return;
+          if (!ctx.getProgramParameter(program, ctx.LINK_STATUS)) return;
+          ctx.useProgram(program);
+          buf = ctx.createBuffer();
+          ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+          ctx.bufferData(
+            ctx.ARRAY_BUFFER,
+            new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
+            ctx.STATIC_DRAW,
+          );
+          const at = ctx.getAttribLocation(program, "p");
+          ctx.enableVertexAttribArray(at);
+          ctx.vertexAttribPointer(at, 2, ctx.FLOAT, false, 0, 0);
+          const u = (n: string) => ctx.getUniformLocation(program, n);
+          const U = {
+            r: u("r"),
+            t: u("t"),
+            now: u("now"),
+            warp: u("warp"),
+            grain: u("grain"),
+            ripple: u("ripple"),
+            m: u("m"),
+            rp: u("rp"),
+            c0: u("c0"),
+            c1: u("c1"),
+            c2: u("c2"),
+            c3: u("c3"),
+            ca: u("ca"),
+          };
+
+          let cw = 1;
+          let ch = 1;
+          let drawInterval = 0;
+          const syncSize = (wCss?: number, hCss?: number) => {
+            const lowCores =
+              typeof navigator !== "undefined" &&
+              (navigator.hardwareConcurrency || 8) <= 4;
+            const w = wCss ?? el.clientWidth;
+            const h = hCss ?? el.clientHeight;
+            if (w <= 0 || h <= 0) return;
+            const isNarrow = w < 460;
+            const dpr = Math.min(isNarrow || lowCores ? 0.75 : 1.0, window.devicePixelRatio || 1);
+            drawInterval = isNarrow || lowCores ? 1000 / 30 : 0;
+            cw = Math.max(1, Math.round(w * dpr));
+            ch = Math.max(1, Math.round(h * dpr));
+            if (el.width !== cw || el.height !== ch) {
+              el.width = cw;
+              el.height = ch;
+            }
+            ctx.viewport(0, 0, cw, ch);
+          };
+
+          const syncStatic = () => {
+            const p = params.current;
+            ctx.uniform1f(U.warp, p.noise);
+            ctx.uniform1f(U.grain, p.grain);
+            ctx.uniform1f(U.ripple, p.ripple);
+            ctx.uniform3fv(U.c0, p.palette.c0);
+            ctx.uniform3fv(U.c1, p.palette.c1);
+            ctx.uniform3fv(U.c2, p.palette.c2);
+            ctx.uniform3fv(U.c3, p.palette.c3);
+            ctx.uniform3fv(U.ca, p.palette.ca);
+            paletteDirty.current = false;
+          };
+
+          const draw = () => {
+            if (ctx.isContextLost()) return;
+            if (paletteDirty.current) syncStatic();
+            const ptr = pointer.current;
+            const wv = wave.current;
+            ctx.uniform2f(U.r, cw, ch);
+            ctx.uniform1f(U.t, clock.current.t);
+            ctx.uniform1f(U.now, clock.current.now);
+            ctx.uniform2f(U.m, ptr.x, ptr.y);
+            ctx.uniform3f(U.rp, wv.x, wv.y, wv.at);
+            ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+          };
+
+          const canRun = () =>
+            !stillRef.current &&
+            visibleRef.current &&
+            !fastScrollRef.current &&
+            !document.hidden;
+          let lastDraw = 0;
+          const frame = (ms: number) => {
+            raf = 0;
+            if (!canRun()) return;
+            raf = requestAnimationFrame(frame);
+            if (drawInterval > 0 && ms - lastDraw < drawInterval) return;
+            lastDraw = ms;
+            const dt = Math.min(0.05, Math.max(0, (ms - clock.current.last) / 1000));
+            clock.current.last = ms;
+            clock.current.now += dt;
+            clock.current.t += dt * params.current.speed;
+            const ptr = pointer.current;
+            const k = 1 - Math.exp(-dt * 2.0);
+            ptr.x += (ptr.tx - ptr.x) * k;
+            ptr.y += (ptr.ty - ptr.y) * k;
+            draw();
+          };
+          const start = () => {
+            if (raf || !canRun()) return;
+            clock.current.last = performance.now();
+            raf = requestAnimationFrame(frame);
+          };
+          const stop = () => {
+            if (!raf) return;
+            cancelAnimationFrame(raf);
+            raf = 0;
+          };
+
+          drawRef.current = draw;
+          startLoopRef.current = start;
+          stopLoopRef.current = stop;
+
+          onVisibility = () => {
+            if (document.hidden) stop();
+            else start();
+          };
+          ro = new ResizeObserver((entries) => {
+            const cr = entries[0]?.contentRect;
+            syncSize(cr?.width, cr?.height);
+            draw();
+          });
+          ro.observe(el);
+          document.addEventListener("visibilitychange", onVisibility);
+
+          syncSize();
+          syncStatic();
+          if (stillRef.current) clock.current.t = 3;
+          draw();
+          el.style.background = "";
+          start();
+        };
+
+        if (parallelExt) {
+          const poll = () => {
+            pollRaf = 0;
+            if (disposed || ctx.isContextLost()) return;
+            if (ctx.getProgramParameter(program, parallelExt.COMPLETION_STATUS_KHR)) {
+              finishInit();
+            } else {
+              pollRaf = requestAnimationFrame(poll);
+            }
+          };
+          pollRaf = requestAnimationFrame(poll);
+        } else {
+          pollRaf = requestAnimationFrame(finishInit);
+        }
       };
 
-      drawRef.current = draw;
-      startLoopRef.current = start;
-      stopLoopRef.current = stop;
-
-      const onVisibility = () => {
-        if (document.hidden) stop();
-        else start();
-      };
-      const ro = new ResizeObserver(() => {
-        syncSize();
-        draw();
+      const cancelQueued = scheduleWebGLInit({
+        priority: 2,
+        deferWhileScrolling: true,
+        requireVisible: true,
+        maxWaitWhileVisibleMs: 1400,
+        isVisible: () => initNearRef.current || visibleRef.current,
+        onInit: initWebGL,
       });
-      ro.observe(el);
-      document.addEventListener("visibilitychange", onVisibility);
-
-      syncSize();
-      syncStatic();
-      if (stillRef.current) clock.current.t = 3;
-      draw();
-      start();
 
       return () => {
-        stop();
-        ro.disconnect();
-        document.removeEventListener("visibilitychange", onVisibility);
+        disposed = true;
+        cancelQueued();
+        if (pollRaf) cancelAnimationFrame(pollRaf);
+        if (raf) cancelAnimationFrame(raf);
+        ro?.disconnect();
+        if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
         drawRef.current = null;
         startLoopRef.current = null;
         stopLoopRef.current = null;
-        if (buf) gl.deleteBuffer(buf);
-        gl.deleteProgram(prog);
+        if (gl && !gl.isContextLost()) {
+          if (buf) gl.deleteBuffer(buf);
+          if (prog) gl.deleteProgram(prog);
+        }
       };
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -2111,12 +2288,10 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
         stopLoopRef.current?.();
         clock.current.t = 3;
         drawRef.current?.();
-      } else if (!visible) {
-        stopLoopRef.current?.();
       } else {
-        startLoopRef.current?.();
+        syncWebGLLoop();
       }
-    }, [still, visible]);
+    }, [still, syncWebGLLoop]);
 
     // The palette loop: keycaps, typing, results, arrow down to the pick, run, clear.
     const [scene, setScene] = React.useState(0);
@@ -2144,7 +2319,7 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
     );
 
     React.useEffect(() => {
-      if (still || !seen || !visible || paused || !current) return;
+      if (still || !seen || !typingActive || paused || !current) return;
       const timers: number[] = [];
       let at = 0;
       const after = (ms: number, fn: () => void) => {
@@ -2181,25 +2356,11 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
       after(450, () => setScene((n) => (n + 1) % scenes.length));
       return () => timers.forEach((t) => window.clearTimeout(t));
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [scene, seen, visible, still, paused]);
+    }, [scene, seen, typingActive, still, paused]);
 
     return (
       <div
         ref={root}
-        onPointerEnter={(e) => {
-          rectRef.current = e.currentTarget.getBoundingClientRect();
-        }}
-        onPointerMove={(e) => {
-          const r = rectRef.current ?? e.currentTarget.getBoundingClientRect();
-          rectRef.current = r;
-          pointer.current.tx = (e.clientX - r.left) / r.width;
-          pointer.current.ty = 1 - (e.clientY - r.top) / r.height;
-        }}
-        onPointerLeave={() => {
-          rectRef.current = null;
-          pointer.current.tx = HOME.x;
-          pointer.current.ty = HOME.y;
-        }}
         onPointerDown={(e) => {
           if ((e.target as HTMLElement).closest("[data-palette]")) return;
           const r = e.currentTarget.getBoundingClientRect();
@@ -2280,18 +2441,14 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
               active={typed.length > 0 && typed.length < 3}
             />
             <span className="flex min-w-0 flex-1 items-center text-sm text-[#242423]">
-              <AnimatePresence mode="popLayout" initial={false}>
-                <motion.span
-                  key={typed ? `q-${scene}` : "empty"}
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
-                  className={cn("truncate", !typed && "text-zinc-400")}
-                >
-                  {typed || "Type a command or search"}
-                </motion.span>
-              </AnimatePresence>
+              <span
+                className={cn(
+                  "truncate transition-opacity duration-150",
+                  !typed && "text-zinc-400",
+                )}
+              >
+                {typed || "Type a command or search"}
+              </span>
               {!still && typed && !ran && (
                 <motion.span
                   className="ml-px inline-block h-4 w-px bg-[#242423]"
@@ -2378,28 +2535,15 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
                         </span>
                         <span className="relative">
                           {on ? (
-                            <AnimatePresence mode="popLayout" initial={false}>
-                              <motion.span
-                                key={ran ? "done" : "enter"}
-                                initial={{ opacity: 0, scale: 0.6 }}
-                                animate={{ opacity: 1, scale: 1 }}
-                                exit={{ opacity: 0, scale: 0.6 }}
-                                transition={{
-                                  type: "spring",
-                                  stiffness: 600,
-                                  damping: 26,
-                                }}
-                                className="grid"
-                              >
-                                {ran ? (
-                                  <span className="grid size-5 place-items-center rounded-md bg-[#142D0B] text-[#B7FF00]">
-                                    <CheckIcon className="size-3.5" active />
-                                  </span>
-                                ) : (
-                                  <Kbd lit={key === "enter"}>↵</Kbd>
-                                )}
-                              </motion.span>
-                            </AnimatePresence>
+                            <span className="grid">
+                              {ran ? (
+                                <span className="grid size-5 place-items-center rounded-md bg-[#142D0B] text-[#B7FF00]">
+                                  <CheckIcon className="size-3.5" active />
+                                </span>
+                              ) : (
+                                <Kbd lit={key === "enter"}>↵</Kbd>
+                              )}
+                            </span>
                           ) : res.hint ? (
                             <span className="text-xs tracking-wide text-zinc-400">
                               {res.hint}
