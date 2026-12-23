@@ -1,26 +1,359 @@
 @import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
 
+@custom-variant dark (&:is(.dark *));
+
+/* ------------------------------------------------------------------ */
+/*  PSN Studio — brand design tokens                                   */
+/* ------------------------------------------------------------------ */
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --psn-black: #030903;
+  --psn-forest-950: #030903;
+  --psn-forest-900: #071607;
+  --psn-olive: #142d0b;
+  --psn-forest-800: #24500b;
+  --psn-lime: #b7ff00;
+  --psn-lime-soft: #d5ff69;
+  --psn-cream: #edf2dc;
+  --psn-white: #f7f9f4;
+  --psn-ink: #050c05;
+
+  /* Post-gallery soft ash/white surface system */
+  --psn-ash-bg: #f4f5f0;
+  --psn-ash-secondary: #eaede5;
+  --psn-ash-text: #030903;
+  --psn-ash-accent: #b7ff00;
+  --psn-ash-accent-secondary: #24500b;
+
+  /* shadcn theme tokens aligned to PSN dark botanical aesthetic */
+  --background: #030903;
+  --foreground: #f7f9f4;
+  --card: #071607;
+  --card-foreground: #f7f9f4;
+  --popover: #071607;
+  --popover-foreground: #f7f9f4;
+  --primary: #b7ff00;
+  --primary-foreground: #050c05;
+  --secondary: #142d0b;
+  --secondary-foreground: #f7f9f4;
+  --muted: #142d0b;
+  --muted-foreground: #9fb395;
+  --accent: #24500b;
+  --accent-foreground: #d5ff69;
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: rgb(255 255 255 / 0.12);
+  --input: rgb(255 255 255 / 0.14);
+  --ring: #b7ff00;
+  --chart-1: #b7ff00;
+  --chart-2: #d5ff69;
+  --chart-3: #24500b;
+  --chart-4: #142d0b;
+  --chart-5: #071607;
+  --radius: 0.625rem;
+  --sidebar: #071607;
+  --sidebar-foreground: #f7f9f4;
+  --sidebar-primary: #b7ff00;
+  --sidebar-primary-foreground: #050c05;
+  --sidebar-accent: #142d0b;
+  --sidebar-accent-foreground: #d5ff69;
+  --sidebar-border: rgb(255 255 255 / 0.1);
+  --sidebar-ring: #b7ff00;
 }
 
 @theme inline {
-  --color-background: var(--background);
+  --color-lime: var(--psn-lime);
+  --color-lime-soft: var(--psn-lime-soft);
+  --color-forest-950: var(--psn-forest-950);
+  --color-forest-900: var(--psn-forest-900);
+  --color-forest-800: var(--psn-forest-800);
+  --color-olive: var(--psn-olive);
+  --color-cream: var(--psn-cream);
+  --color-ink: var(--psn-ink);
+  --font-sans: var(--font-space-grotesk), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-space-grotesk), ui-sans-serif, system-ui,
+    sans-serif;
+  --font-heading: var(--font-space-grotesk), ui-sans-serif, system-ui,
+    sans-serif;
+  --font-serif: var(--font-playfair), Georgia, "Times New Roman", serif;
+  --font-editorial: var(--font-playfair), Georgia, "Times New Roman", serif;
+  --ease-premium: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --color-sidebar-ring: var(--sidebar-ring);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-chart-5: var(--chart-5);
+  --color-chart-4: var(--chart-4);
+  --color-chart-3: var(--chart-3);
+  --color-chart-2: var(--chart-2);
+  --color-chart-1: var(--chart-1);
+  --color-ring: var(--ring);
+  --color-input: var(--input);
+  --color-border: var(--border);
+  --color-destructive: var(--destructive);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-accent: var(--accent);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-muted: var(--muted);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-secondary: var(--secondary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary: var(--primary);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-popover: var(--popover);
+  --color-card-foreground: var(--card-foreground);
+  --color-card: var(--card);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--background);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+html {
+  background: var(--psn-black);
+  color-scheme: dark;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--psn-black);
+  color: var(--psn-white);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--psn-lime);
+  color: var(--psn-ink);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Glass controls (nav CTA, circular play button)                     */
+/* ------------------------------------------------------------------ */
+.glass-pill {
+  background: linear-gradient(
+    155deg,
+    rgb(213 255 105 / 0.11) 0%,
+    rgb(20 45 11 / 0.34) 55%,
+    rgb(7 22 7 / 0.5) 100%
+  );
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  box-shadow:
+    inset 0 1px 0 0 rgb(213 255 105 / 0.28),
+    inset 0 -1px 0 0 rgb(183 255 0 / 0.1),
+    0 8px 26px -10px rgb(0 0 0 / 0.65);
+}
+
+/* ------------------------------------------------------------------ */
+/*  Global Light Canvas — soft ash/white theme from gallery onward     */
+/* ------------------------------------------------------------------ */
+.psn-light-canvas {
+  --background: #f4f5f0;
+  --foreground: #030903;
+  --card: #eaede5;
+  --card-foreground: #030903;
+  --popover: #f4f5f0;
+  --popover-foreground: #030903;
+  --primary: #b7ff00;
+  --primary-foreground: #030903;
+  --secondary: #eaede5;
+  --secondary-foreground: #030903;
+  --muted: #eaede5;
+  --muted-foreground: #24500b;
+  --accent: #24500b;
+  --accent-foreground: #f4f5f0;
+  --border: rgb(3 9 3 / 0.1);
+  --input: rgb(3 9 3 / 0.12);
+  --ring: #24500b;
+
+  background-color: #f4f5f0;
+  color: #030903;
+  color-scheme: light;
+}
+
+/* Seamless Spatial Gallery -> Headline -> 4-Card continuous scroll overlap on desktop */
+@media (min-width: 1024px) {
+  .psn-capabilities-rise {
+    margin-top: -66vh;
+    margin-top: -66svh;
+    background-color: transparent;
+  }
+}
+
+@media (min-width: 1024px) and (prefers-reduced-motion: reduce) {
+  .psn-capabilities-rise {
+    margin-top: 0;
+    background-color: #f4f5f0;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Section 2 — Reference sheer frosted matte glass & spatial frame    */
+/* ------------------------------------------------------------------ */
+
+/* Physical frosted matte glass inspired by the glassmorphism reference:
+   sheer dark-green tint, deep optical backdrop diffusion so PrismFlow
+   light scatters through the glass, fine satin grain, and a whisper-thin
+   translucent white/grey hairline border (zero neon glow). */
+.matte-glass-card {
+  position: relative;
+  isolation: isolate;
+  background:
+    radial-gradient(
+      90% 70% at 24% 12%,
+      rgb(255 255 255 / 0.075) 0%,
+      rgb(255 255 255 / 0.02) 42%,
+      transparent 74%
+    ),
+    radial-gradient(
+      85% 65% at 76% 88%,
+      rgb(183 255 0 / 0.055) 0%,
+      rgb(36 80 11 / 0.07) 44%,
+      transparent 76%
+    ),
+    linear-gradient(
+      158deg,
+      rgb(22 44 18 / 0.22) 0%,
+      rgb(7 22 7 / 0.26) 52%,
+      rgb(3 9 3 / 0.34) 100%
+    );
+  -webkit-backdrop-filter: blur(20px) saturate(135%) brightness(1.04);
+  backdrop-filter: blur(20px) saturate(135%) brightness(1.04);
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.22),
+    inset 0 -1px 0 0 rgb(255 255 255 / 0.07),
+    inset 0 0 42px -12px rgb(213 255 105 / 0.06),
+    0 24px 64px -28px rgb(0 0 0 / 0.65);
+}
+
+/* Razor-thin white/grey translucent glass edge (matching reference). */
+.matte-glass-card::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(
+    142deg,
+    rgb(255 255 255 / 0.36) 0%,
+    rgb(255 255 255 / 0.14) 24%,
+    rgb(255 255 255 / 0.06) 52%,
+    rgb(255 255 255 / 0.14) 80%,
+    rgb(255 255 255 / 0.26) 100%
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box exclude,
+    linear-gradient(#000 0 0);
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Center Spatial Gallery card — soft ash/white studio interior blending
+   cleanly into #F4F5F0 at its edges for a seamless handoff to lower sections. */
+.spatial-card-ash {
+  position: relative;
+  isolation: isolate;
+  background: radial-gradient(
+    68% 62% at 50% 50%,
+    #f9faf6 0%,
+    #eaede5 56%,
+    #f4f5f0 100%
+  );
+}
+
+/* Subtle frosted matte micro-grain texture (fine satin glass scattering) */
+.matte-grain {
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='1.15' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.5 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
+  background-size: 120px 120px;
+}
+
+/* ------------------------------------------------------------------ */
+/*  Ambient motion                                                     */
+/* ------------------------------------------------------------------ */
+
+/* GPU-composited luminous highlight for the #B7FF00 hero accent word.
+   Avoids animating background-position (which repaints text glyphs every frame). */
+@keyframes psn-lime-breathe {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.text-shine {
+  position: relative;
+  display: inline-block;
+  color: #b7ff00;
+  background-image: linear-gradient(
+    112deg,
+    #b7ff00 0%,
+    #d5ff69 48%,
+    #b7ff00 100%
+  );
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.text-shine::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  padding-right: inherit;
+  color: #d5ff69;
+  -webkit-text-fill-color: #d5ff69;
+  opacity: 0;
+  pointer-events: none;
+  animation: psn-lime-breathe 5.5s cubic-bezier(0.45, 0, 0.55, 1) 1.4s infinite;
+  will-change: opacity;
+}
+
+/* Elements revealed by GSAP start hidden only when JS + motion is on. */
+.js-motion [data-reveal],
+.js-motion [data-nav-reveal] {
+  visibility: hidden;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .text-shine::after {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+  .text-shine {
+    background: none;
+    -webkit-text-fill-color: #b7ff00;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html {
+    @apply font-sans;
+  }
 }
