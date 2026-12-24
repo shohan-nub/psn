@@ -28,7 +28,7 @@ export function FeaturedProjectPreview({
   return (
     <div
       className={`relative w-full overflow-hidden rounded-[20px] bg-[#071607] ring-1 ring-[#071607]/[0.09] ${
-        compact ? "h-[146px]" : "h-[158px] xl:h-[172px]"
+        compact ? "h-[144px]" : "h-[134px] xl:h-[148px]"
       }`}
     >
       <AnimatePresence mode="wait" initial={false}>

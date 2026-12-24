@@ -1,6 +1,11 @@
 import { Hero } from "@/components/hero/Hero";
+import { CinematicVideoSection } from "@/components/sections/CinematicVideoSection";
+import { ContactInquirySection } from "@/components/sections/ContactInquirySection";
+import { FaqSection } from "@/components/sections/FaqSection";
+import { FooterSection } from "@/components/sections/FooterSection";
 import { PortfolioShowcase } from "@/components/sections/PortfolioShowcase";
 import { StudioCapabilities } from "@/components/sections/StudioCapabilities";
+import { TestimonialMarqueeSection } from "@/components/sections/TestimonialMarqueeSection";
 import { TransitionMetrics } from "@/components/sections/TransitionMetrics";
 import { WhatWeCreate } from "@/components/sections/WhatWeCreate";
 import { UnifiedPrismBackdrop } from "@/components/site/UnifiedPrismBackdrop";
@@ -23,13 +28,18 @@ export default function Home() {
       </div>
 
       {/* Permanent soft ash/white surface (#F4F5F0 / #EAEDE5) for all subsequent
-          sections (Capabilities, Portfolio Showcase, About, Contact, Footer) */}
+          sections (Capabilities, Portfolio Showcase, Cinematic Video, Reviews, Contact, Footer) */}
       <div
         data-light-canvas
         className="psn-light-canvas relative z-20 w-full flex-1"
       >
         <StudioCapabilities />
         <PortfolioShowcase />
+        <CinematicVideoSection />
+        <TestimonialMarqueeSection />
+        <ContactInquirySection />
+        <FaqSection />
+        <FooterSection />
       </div>
     </main>
   );

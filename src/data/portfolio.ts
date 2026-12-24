@@ -61,8 +61,7 @@ export const portfolioCategories: readonly PortfolioCategory[] = [
     label: "Brand Films",
     titleLead: "Brand",
     titleAccent: "Films",
-    description:
-      "Cinematic launch stories and founder documentaries crafted to command attention and build lasting brand gravity.",
+    description: "Stories worth remembering.",
   },
   {
     id: "commercials",
@@ -70,17 +69,15 @@ export const portfolioCategories: readonly PortfolioCategory[] = [
     label: "Product Commercials",
     titleLead: "Product",
     titleAccent: "Commercials",
-    description:
-      "Precision-lit commercial spots and tactile macro visuals engineered to elevate every contour of your product.",
+    description: "Products made unforgettable.",
   },
   {
     id: "paid-social",
     indexLabel: "03",
-    label: "Paid Social",
-    titleLead: "Paid Social",
-    titleAccent: "Campaigns",
-    description:
-      "Scroll-stopping performance creative uniting cinema craft with three-second hooks and measurable conversion lift.",
+    label: "Paid Social Campaigns",
+    titleLead: "Paid",
+    titleAccent: "Social",
+    description: "Campaigns built to stop the scroll.",
   },
   {
     id: "creative-direction",
@@ -88,8 +85,7 @@ export const portfolioCategories: readonly PortfolioCategory[] = [
     label: "Creative Direction",
     titleLead: "Creative",
     titleAccent: "Direction",
-    description:
-      "Cohesive campaign worlds, art direction, and signature color treatments built to make ambitious brands unmistakable.",
+    description: "Ideas shaped into a distinct visual world.",
   },
 ] as const;
 

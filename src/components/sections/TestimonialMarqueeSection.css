@@ -1,0 +1,61 @@
+/* ------------------------------------------------------------------ */
+/*  Three-lane GPU-composited seamless infinite marquee                */
+/*  Scoped strictly to TestimonialMarqueeSection                       */
+/* ------------------------------------------------------------------ */
+
+@keyframes psn-marquee-rtl {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+@keyframes psn-marquee-ltr {
+  from {
+    transform: translate3d(-50%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.psn-marquee-track {
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  animation-fill-mode: both;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.psn-marquee-track[data-marquee-direction="rtl"] {
+  animation-name: psn-marquee-rtl;
+}
+
+.psn-marquee-track[data-marquee-direction="ltr"] {
+  animation-name: psn-marquee-ltr;
+}
+
+/* Pause offscreen marquee compositor animations so earlier sections stay at 60 FPS */
+[data-marquee-section][data-marquee-active="false"] .psn-marquee-track {
+  animation-play-state: paused;
+}
+
+/* Honor prefers-reduced-motion: disable continuous scroll & hide duplicate sequence */
+@media (prefers-reduced-motion: reduce) {
+  .psn-marquee-track {
+    animation: none !important;
+    transform: none !important;
+    will-change: auto;
+  }
+
+  [data-marquee-duplicate="true"] {
+    display: none !important;
+  }
+
+  [data-marquee-lane] {
+    overflow-x: auto;
+    padding-inline: 1rem;
+  }
+}
