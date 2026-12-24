@@ -15,12 +15,12 @@ void main() {
 export const RING_FRAGMENT_SHADER = `
 precision highp float;
 
-uniform vec2 uResolution;
+uniform vec4 uRingGeom;
+uniform vec2 uCamGeom;
 uniform vec2 uPointer;
 uniform vec2 uRingPtr;
 uniform vec2 uVelocity;
 uniform float uInteract;
-uniform float uScrollOffsetPx;
 uniform float uRingOpacity;
 
 uniform vec3 uCamRo;
@@ -140,7 +140,7 @@ vec3 calcNormal(vec3 p, float tubeScale) {
            : i == 2 ? vec3(-1.0, 1.0, -1.0)
                     : vec3(1.0, 1.0, 1.0);
     n += k * mapGlass(p + k * e, tubeScale);
-    if (uResolution.x < 0.0) break;
+    if (uRingGeom.z < 0.0) break;
   }
   return normalize(n);
 }
@@ -207,21 +207,13 @@ void main() {
     return;
   }
 
-  float aspect = uResolution.x / max(uResolution.y, 1.0);
-  float centerY = aspect < 0.85 ? 0.474 : 0.468;
-  vec2 ringCenterPx = vec2(0.5 * uResolution.x, centerY * uResolution.y + uScrollOffsetPx);
-
-  float ringBasis = aspect >= 1.0
-    ? min(uResolution.y * 0.83, uResolution.x * 0.66)
-    : min(uResolution.y * 0.72, uResolution.x * 0.90);
-
-  float tubeScale = mix(0.64, 0.92, smoothstep(0.45, 0.95, aspect));
-  vec2 rp = (gl_FragCoord.xy - ringCenterPx) / max(ringBasis * 0.5, 1.0);
+  float tubeScale = uRingGeom.w;
+  vec2 rp = (gl_FragCoord.xy - uRingGeom.xy) * uRingGeom.z;
 
   vec3 rd = normalize(uCamFwd * 2.42 + uCamRight * rp.x + uCamUp * rp.y);
 
   float b = dot(uCamRo, rd);
-  float disc = b * b - (dot(uCamRo, uCamRo) - 2.7556);
+  float disc = b * b - uCamGeom.x;
 
   vec2 xyAtZero = uCamRo.xy + rd.xy * (-uCamRo.z / rd.z);
   float rAtZero = length(vec2(xyAtZero.x * 0.865, xyAtZero.y * 1.04));
@@ -262,10 +254,10 @@ void main() {
       break;
     }
     dist += d;
-    if (dist > tMax || uResolution.x < 0.0) break;
+    if (dist > tMax || uRingGeom.z < 0.0) break;
   }
 
-  float pxSize = (minDistAt / 2.42) * (2.0 / max(ringBasis, 1.0));
+  float pxSize = minDistAt * uCamGeom.y;
   float coverage = hit ? 1.0 : (1.0 - smoothstep(0.0, pxSize * 1.85, minD));
 
   if (coverage <= 0.002) {
@@ -313,7 +305,7 @@ void main() {
     prevThick = thick;
     thick += max(dIn, 0.020);
     p2 = p1 + rdIn * thick;
-    if (thick > 0.92 || uResolution.x < 0.0) break;
+    if (thick > 0.92 || uRingGeom.z < 0.0) break;
   }
 
   vec3 N2 = calcNormal(p2, tubeScale);
@@ -391,12 +383,12 @@ export function normalize3(
 
 export interface RingUniformLocations {
   aPosition: number;
-  uResolution: WebGLUniformLocation | null;
+  uRingGeom: WebGLUniformLocation | null;
+  uCamGeom: WebGLUniformLocation | null;
   uPointer: WebGLUniformLocation | null;
   uRingPtr: WebGLUniformLocation | null;
   uVelocity: WebGLUniformLocation | null;
   uInteract: WebGLUniformLocation | null;
-  uScrollOffsetPx: WebGLUniformLocation | null;
   uRingOpacity: WebGLUniformLocation | null;
   uCamRo: WebGLUniformLocation | null;
   uCamFwd: WebGLUniformLocation | null;
@@ -421,12 +413,12 @@ export function getRingUniformLocations(
 ): RingUniformLocations {
   return {
     aPosition: gl.getAttribLocation(program, "aPosition"),
-    uResolution: gl.getUniformLocation(program, "uResolution"),
+    uRingGeom: gl.getUniformLocation(program, "uRingGeom"),
+    uCamGeom: gl.getUniformLocation(program, "uCamGeom"),
     uPointer: gl.getUniformLocation(program, "uPointer"),
     uRingPtr: gl.getUniformLocation(program, "uRingPtr"),
     uVelocity: gl.getUniformLocation(program, "uVelocity"),
     uInteract: gl.getUniformLocation(program, "uInteract"),
-    uScrollOffsetPx: gl.getUniformLocation(program, "uScrollOffsetPx"),
     uRingOpacity: gl.getUniformLocation(program, "uRingOpacity"),
     uCamRo: gl.getUniformLocation(program, "uCamRo"),
     uCamFwd: gl.getUniformLocation(program, "uCamFwd"),
@@ -444,6 +436,11 @@ export function getRingUniformLocations(
     uCausticCenter: gl.getUniformLocation(program, "uCausticCenter"),
     uPtrScaled: gl.getUniformLocation(program, "uPtrScaled"),
   };
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
 }
 
 export function uploadRingFrameUniforms(
@@ -469,14 +466,36 @@ export function uploadRingFrameUniforms(
   const py = state.py;
   const inter = state.interact < 0.0005 ? 0 : state.interact;
 
+  // Hoist per-frame screen/ring geometry out of fragment shader (zero per-pixel divisions/branches).
+  const safeH = Math.max(state.height, 1);
+  const aspect = state.width / safeH;
+  const centerY = aspect < 0.85 ? 0.474 : 0.468;
+  const ringCenterX = 0.5 * state.width;
+  const ringCenterY = centerY * state.height + state.scrollOffsetPx;
+  const ringBasis =
+    aspect >= 1.0
+      ? Math.min(state.height * 0.83, state.width * 0.66)
+      : Math.min(state.height * 0.72, state.width * 0.9);
+  const safeRingBasis = Math.max(ringBasis, 1);
+  const invHalfBasis = 1 / Math.max(ringBasis * 0.5, 1);
+  const tubeScale = 0.64 + (0.92 - 0.64) * smoothstep(0.45, 0.95, aspect);
+
+  // Zero-allocation scalar vector normalizations (safe for 120-144Hz loops).
   const roX = px * 0.085;
   const roY = py * 0.065;
   const roZ = 3.25 - 0.02 * inter;
-  const fwd = normalize3(-roX, -roY, -roZ);
-  const right = normalize3(-fwd[2], 0, fwd[0]);
-  const upX = right[1] * fwd[2] - right[2] * fwd[1];
-  const upY = right[2] * fwd[0] - right[0] * fwd[2];
-  const upZ = right[0] * fwd[1] - right[1] * fwd[0];
+  const roLen2 = roX * roX + roY * roY + roZ * roZ;
+  const invRoLen = 1 / (Math.sqrt(roLen2) || 1);
+  const fwdX = -roX * invRoLen;
+  const fwdY = -roY * invRoLen;
+  const fwdZ = -roZ * invRoLen;
+
+  const rightLen = Math.hypot(-fwdZ, fwdX) || 1;
+  const rightX = -fwdZ / rightLen;
+  const rightZ = fwdX / rightLen;
+  const upX = -rightZ * fwdY;
+  const upY = rightZ * fwdX - rightX * fwdZ;
+  const upZ = rightX * fwdY;
 
   const driftX = 0.005 * Math.cos(t * 0.27) + px * 0.024;
   const driftY = 0.012 * Math.sin(t * 0.37) + py * 0.02;
@@ -485,29 +504,40 @@ export function uploadRingFrameUniforms(
 
   const glideA = Math.sin(t * 0.22) * 0.13 + px * 0.14;
   const glideB = Math.cos(t * 0.18) * 0.11 + py * 0.12;
-  const l1 = normalize3(
-    -0.46 + Math.sin(t * 0.19) * 0.06 + px * 0.14,
-    0.76 + py * 0.09,
-    0.46,
-  );
-  const l2 = normalize3(
-    0.74 - px * 0.1,
-    0.22 + Math.cos(t * 0.16) * 0.06 + py * 0.1,
-    0.62,
-  );
-  const lptr =
-    inter > 0 ? normalize3(px * 0.95, py * 0.85, 0.84) : ([0, 0, 1] as const);
 
-  gl.uniform2f(loc.uResolution, state.width, state.height);
+  const l1RawX = -0.46 + Math.sin(t * 0.19) * 0.06 + px * 0.14;
+  const l1RawY = 0.76 + py * 0.09;
+  const l1RawZ = 0.46;
+  const invL1 = 1 / (Math.hypot(l1RawX, l1RawY, l1RawZ) || 1);
+
+  const l2RawX = 0.74 - px * 0.1;
+  const l2RawY = 0.22 + Math.cos(t * 0.16) * 0.06 + py * 0.1;
+  const l2RawZ = 0.62;
+  const invL2 = 1 / (Math.hypot(l2RawX, l2RawY, l2RawZ) || 1);
+
+  let lptrX = 0;
+  let lptrY = 0;
+  let lptrZ = 1;
+  if (inter > 0) {
+    const lx = px * 0.95;
+    const ly = py * 0.85;
+    const lz = 0.84;
+    const invLp = 1 / (Math.hypot(lx, ly, lz) || 1);
+    lptrX = lx * invLp;
+    lptrY = ly * invLp;
+    lptrZ = lz * invLp;
+  }
+
+  gl.uniform4f(loc.uRingGeom, ringCenterX, ringCenterY, invHalfBasis, tubeScale);
+  gl.uniform2f(loc.uCamGeom, roLen2 - 2.7556, (2.0 / safeRingBasis) / 2.42);
   gl.uniform2f(loc.uPointer, px, py);
   gl.uniform2f(loc.uRingPtr, state.ringPtrX, state.ringPtrY);
   gl.uniform2f(loc.uVelocity, state.velX, state.velY);
   gl.uniform1f(loc.uInteract, inter);
-  gl.uniform1f(loc.uScrollOffsetPx, state.scrollOffsetPx);
   gl.uniform1f(loc.uRingOpacity, state.opacity);
   gl.uniform3f(loc.uCamRo, roX, roY, roZ);
-  gl.uniform3f(loc.uCamFwd, fwd[0], fwd[1], fwd[2]);
-  gl.uniform3f(loc.uCamRight, right[0], right[1], right[2]);
+  gl.uniform3f(loc.uCamFwd, fwdX, fwdY, fwdZ);
+  gl.uniform3f(loc.uCamRight, rightX, 0, rightZ);
   gl.uniform3f(loc.uCamUp, upX, upY, upZ);
   gl.uniform2f(loc.uDrift, driftX, driftY);
   gl.uniform4f(
@@ -521,9 +551,9 @@ export function uploadRingFrameUniforms(
   gl.uniform4f(loc.uPhaseB, t * 0.12, t * 0.15, t * 0.1, t * 0.14);
   gl.uniform1f(loc.uTwistBase, 0.2 * Math.sin(t * 0.17));
   gl.uniform4f(loc.uEnvGlide, glideA, glideB, t * 0.2, t * 0.16);
-  gl.uniform3f(loc.uL1, l1[0], l1[1], l1[2]);
-  gl.uniform3f(loc.uL2, l2[0], l2[1], l2[2]);
-  gl.uniform3f(loc.uLptr, lptr[0], lptr[1], lptr[2]);
+  gl.uniform3f(loc.uL1, l1RawX * invL1, l1RawY * invL1, l1RawZ * invL1);
+  gl.uniform3f(loc.uL2, l2RawX * invL2, l2RawY * invL2, l2RawZ * invL2);
+  gl.uniform3f(loc.uLptr, lptrX, lptrY, lptrZ);
   gl.uniform2f(loc.uCausticCenter, 0.02 * Math.sin(t * 0.24) + px * 0.05, -0.94);
   gl.uniform2f(loc.uPtrScaled, state.ringPtrX * 0.865, state.ringPtrY * 1.04);
 }

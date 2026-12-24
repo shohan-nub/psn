@@ -392,11 +392,10 @@ export function WhatWeCreate({
     let cancelled = false;
     let mm: { revert: () => void } | null = null;
 
-    void Promise.all([import("gsap"), import("gsap/ScrollTrigger")]).then(
-      ([{ default: gsap }, { ScrollTrigger }]) => {
-        if (cancelled) return;
-        gsap.registerPlugin(ScrollTrigger);
-        mm = gsap.matchMedia();
+    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
+      if (cancelled) return;
+      const { gsap } = ensureGsapScrollTrigger();
+      mm = gsap.matchMedia();
 
         // Desktop (>= 1024px) + motion enabled:
         // Single coordinated timeline (totalDuration = 2.10 across "+=210%" scroll,

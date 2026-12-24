@@ -9,6 +9,11 @@ import {
   subscribeScrollTick,
 } from "@/lib/webgl";
 import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
+import {
   getRingUniformLocations,
   RING_FRAGMENT_SHADER,
   RING_VERTEX_SHADER,
@@ -42,6 +47,7 @@ function beginProgramLink(gl: WebGLRenderingContext): {
   gl.compileShader(vs);
   gl.shaderSource(fs, RING_FRAGMENT_SHADER);
   gl.compileShader(fs);
+  gl.bindAttribLocation(program, 0, "aPosition");
   gl.attachShader(program, vs);
   gl.attachShader(program, fs);
   gl.linkProgram(program);
@@ -81,14 +87,11 @@ export function LiquidGlassRing({
 
     let width = 1;
     let height = 1;
-    let idleInterval = 0;
-    let lastDrawNow = 0;
     let isVisible = true;
     let fastScrolling = isFastScrolling();
-    let rafId = 0;
+    let unsubFrame: (() => void) | null = null;
     let elapsed = 0;
     let opacity = 0;
-    let lastNow = performance.now();
 
     const ptrTarget = { x: 0, y: 0 };
     const ptrCurr = { x: 0, y: 0 };
@@ -185,7 +188,6 @@ export function LiquidGlassRing({
         (navigator.hardwareConcurrency || 8) <= 4;
       const isNarrow = rectW < 768;
       const dprCap = isNarrow ? 0.78 : lowCores ? 0.95 : 1.1;
-      idleInterval = isNarrow || lowCores ? 1000 / 36 : 0;
       const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
       width = Math.max(1, Math.round(rectW * dpr));
       height = Math.max(1, Math.round(rectH * dpr));
@@ -199,7 +201,6 @@ export function LiquidGlassRing({
     const drawFrame = () => {
       if (!gl || !program || !loc || !programReady || gl.isContextLost()) return;
       gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.useProgram(program);
       uploadRingFrameUniforms(gl, loc, {
         width,
         height,
@@ -217,26 +218,21 @@ export function LiquidGlassRing({
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 
-    const tick = (now: number) => {
-      rafId = 0;
-      if (reducedMotion || !isVisible || fastScrolling || document.hidden) return;
-      rafId = window.requestAnimationFrame(tick);
+    const tick = (info: FrameInfo) => {
+      if (reducedMotion || !isVisible || fastScrolling || document.hidden) {
+        stopLoop();
+        return;
+      }
 
       applyPendingPointer();
 
       const activelyInteracting =
         interactTarget > 0 || interactCurr > 0.02 || hasPendingPointer;
-      if (
-        !activelyInteracting &&
-        idleInterval > 0 &&
-        now - lastDrawNow < idleInterval
-      ) {
+      if (shouldSkipAdaptiveFrame(info, activelyInteracting)) {
         return;
       }
-      lastDrawNow = now;
 
-      const dt = Math.min((now - lastNow) / 1000, 0.05);
-      lastNow = now;
+      const dt = info.dt;
       elapsed += dt * speed;
       if (opacity < 1) opacity = Math.min(1, opacity + dt * 2.8);
 
@@ -267,7 +263,7 @@ export function LiquidGlassRing({
 
     const startLoop = () => {
       if (
-        rafId ||
+        unsubFrame ||
         !programReady ||
         reducedMotion ||
         !isVisible ||
@@ -276,14 +272,13 @@ export function LiquidGlassRing({
       ) {
         return;
       }
-      lastNow = performance.now();
-      rafId = window.requestAnimationFrame(tick);
+      unsubFrame = subscribeFrame(tick, { priority: 15 });
     };
 
     const stopLoop = () => {
-      if (!rafId) return;
-      window.cancelAnimationFrame(rafId);
-      rafId = 0;
+      if (!unsubFrame) return;
+      unsubFrame();
+      unsubFrame = null;
     };
 
     const finalizeProgram = () => {
@@ -315,8 +310,9 @@ export function LiquidGlassRing({
       }
 
       loc = getRingUniformLocations(gl, program);
-      gl.enableVertexAttribArray(loc.aPosition);
-      gl.vertexAttribPointer(loc.aPosition, 2, gl.FLOAT, false, 0, 0);
+      gl.useProgram(program);
+      gl.enableVertexAttribArray(0);
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.clearColor(0, 0, 0, 0);
 
       programReady = true;

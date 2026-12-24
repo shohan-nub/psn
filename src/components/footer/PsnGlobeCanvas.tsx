@@ -17,6 +17,12 @@
 import * as React from "react";
 import * as THREE from "three";
 import { FOOTER_GLOBE_HUBS, type GlobeHub } from "@/data/footer";
+import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
+import { subscribeScrollTick } from "@/lib/webgl";
 
 // Natural Earth 110m land mask (360 x 180 cells, 1 deg each, 1 bit/cell, base64).
 const LAND =
@@ -269,6 +275,10 @@ export function PsnGlobeCanvas({
 
     const cometTexLime = glowTexture("rgba(183, 255, 0, 0.95)", 0.08);
     const cometTexSoft = glowTexture("rgba(213, 255, 105, 0.9)", 0.08);
+    // Shared pulse-ring geometry & scratch vector across all orbital flights
+    // (eliminates repeated GPU buffer uploads and disposals during viewing).
+    const flightRingGeo = new THREE.RingGeometry(0.018, 0.025, 32);
+    const lookTarget = new THREE.Vector3();
 
     const flights: Flight[] = [];
     const launch = (now: number, settled = false, ageOffset = 0) => {
@@ -345,7 +355,7 @@ export function PsnGlobeCanvas({
       const rings: THREE.Mesh[] = [];
       for (const v of [va, vb]) {
         const ring = new THREE.Mesh(
-          new THREE.RingGeometry(0.018, 0.025, 32),
+          flightRingGeo,
           new THREE.MeshBasicMaterial({
             color: arcHex,
             transparent: true,
@@ -355,7 +365,8 @@ export function PsnGlobeCanvas({
           }),
         );
         ring.position.copy(v).multiplyScalar(1.006);
-        ring.lookAt(v.clone().multiplyScalar(2));
+        lookTarget.copy(v).multiplyScalar(2);
+        ring.lookAt(lookTarget);
         globe.add(ring);
         rings.push(ring);
       }
@@ -375,15 +386,21 @@ export function PsnGlobeCanvas({
       (f.line.material as THREE.Material).dispose();
       f.comet.material.dispose();
       f.rings.forEach((r) => {
-        r.geometry.dispose();
         (r.material as THREE.Material).dispose();
       });
     };
 
     const size = { w: 0, h: 0 };
-    const resize = () => {
-      size.w = host.clientWidth;
-      size.h = host.clientHeight;
+    let hostRectLeft = 0;
+    let hostRectTop = 0;
+    let hostRectW = 0;
+    let hostRectH = 0;
+    let hostRectDirty = true;
+
+    const resize = (cwIn?: number, chIn?: number) => {
+      size.w = cwIn ?? host.clientWidth;
+      size.h = chIn ?? host.clientHeight;
+      hostRectDirty = true;
       if (!size.w || !size.h) return;
       renderer.setSize(size.w, size.h, false);
       renderer.domElement.style.width = "100%";
@@ -406,8 +423,14 @@ export function PsnGlobeCanvas({
       }
     };
     resize();
-    const ro = new ResizeObserver(resize);
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      resize(cr?.width, cr?.height);
+    });
     ro.observe(host);
+    const unsubScroll = subscribeScrollTick(() => {
+      hostRectDirty = true;
+    });
 
     if (settingsRef.current.still) {
       for (let i = 0; i < settingsRef.current.arcs; i++) launch(0, true);
@@ -419,29 +442,30 @@ export function PsnGlobeCanvas({
     }
 
     let visible = true;
-    let tabVisible = typeof document === "undefined" ? true : !document.hidden;
-    let raf = 0;
-    let last = performance.now();
+    let unsubFrame: (() => void) | null = null;
     let elapsed = 0;
     let nextLaunch = 0.6;
     const easeOut = (t: number) => 1 - (1 - t) ** 3;
 
-    const frame = () => {
-      if (!visible || !tabVisible) {
-        raf = 0;
+    const frame = (info: FrameInfo) => {
+      if (!visible || document.hidden) {
+        stopLoop();
         return;
       }
-      raf = requestAnimationFrame(frame);
-
-      const t = performance.now();
-      const dt = Math.min(0.05, (t - last) / 1000);
-      last = t;
       if (!size.w) return;
 
-      elapsed += dt;
-      const now = elapsed;
       const s = settingsRef.current;
       const p = pointerRef.current;
+
+      // Native 60/90/120/144Hz cadence by default; skip alternate frame only
+      // under sustained real GPU pressure when the user is not hovering/dragging.
+      if (shouldSkipAdaptiveFrame(info, p.dragging || p.inside)) {
+        return;
+      }
+
+      const dt = info.dt;
+      elapsed += dt;
+      const now = elapsed;
 
       if (!s.still) {
         const base = s.turn > 0 ? (Math.PI * 2) / s.turn : 0;
@@ -456,10 +480,9 @@ export function PsnGlobeCanvas({
         );
 
         const lean = p.inside && !p.dragging ? 1 : 0;
-        pivot.rotation.y +=
-          (p.x * 0.2 * lean - pivot.rotation.y) * Math.min(1, dt * 3.6);
-        pivot.rotation.x +=
-          (p.y * 0.08 * lean - pivot.rotation.x) * Math.min(1, dt * 3.6);
+        const leanAlpha = 1 - Math.exp(-dt * 3.6);
+        pivot.rotation.y += (p.x * 0.2 * lean - pivot.rotation.y) * leanAlpha;
+        pivot.rotation.x += (p.y * 0.08 * lean - pivot.rotation.x) * leanAlpha;
 
         if (now >= nextLaunch && flights.length < s.arcs) {
           launch(now);
@@ -517,21 +540,21 @@ export function PsnGlobeCanvas({
       renderer.render(scene, camera);
 
       if (s.still) {
-        cancelAnimationFrame(raf);
-        raf = 0;
+        stopLoop();
       }
     };
 
     const startLoop = () => {
-      if (raf || !visible || !tabVisible || settingsRef.current.still) return;
-      last = performance.now();
-      raf = requestAnimationFrame(frame);
+      if (unsubFrame || !visible || document.hidden || settingsRef.current.still) {
+        return;
+      }
+      unsubFrame = subscribeFrame(frame, { priority: 25 });
     };
 
     const stopLoop = () => {
-      if (!raf) return;
-      cancelAnimationFrame(raf);
-      raf = 0;
+      if (!unsubFrame) return;
+      unsubFrame();
+      unsubFrame = null;
     };
 
     loopControlRef.current = {
@@ -546,8 +569,7 @@ export function PsnGlobeCanvas({
     };
 
     const onVisibilityChange = () => {
-      tabVisible = !document.hidden;
-      if (!tabVisible) {
+      if (document.hidden) {
         stopLoop();
       } else if (visible) {
         if (settingsRef.current.still) {
@@ -562,7 +584,7 @@ export function PsnGlobeCanvas({
     const io = new IntersectionObserver(
       ([entry]) => {
         visible = !!entry?.isIntersecting;
-        if (visible && tabVisible) {
+        if (visible && !document.hidden) {
           if (settingsRef.current.still) {
             renderer.render(scene, camera);
           } else {
@@ -586,11 +608,20 @@ export function PsnGlobeCanvas({
       startLoop();
     }
 
-    const local = (e: PointerEvent) => {
+    const syncHostRect = () => {
       const r = host.getBoundingClientRect();
+      hostRectLeft = r.left;
+      hostRectTop = r.top;
+      hostRectW = Math.max(1, r.width);
+      hostRectH = Math.max(1, r.height);
+      hostRectDirty = false;
+    };
+
+    const local = (e: PointerEvent) => {
+      if (hostRectDirty || hostRectW <= 0 || hostRectH <= 0) syncHostRect();
       return {
-        x: ((e.clientX - r.left) / Math.max(1, r.width)) * 2 - 1,
-        y: ((e.clientY - r.top) / Math.max(1, r.height)) * 2 - 1,
+        x: ((e.clientX - hostRectLeft) / hostRectW) * 2 - 1,
+        y: ((e.clientY - hostRectTop) / hostRectH) * 2 - 1,
       };
     };
     const onEnter = () => {
@@ -643,6 +674,7 @@ export function PsnGlobeCanvas({
       stopLoop();
       ro.disconnect();
       io.disconnect();
+      unsubScroll();
       document.removeEventListener("visibilitychange", onVisibilityChange);
       host.removeEventListener("pointerenter", onEnter);
       host.removeEventListener("pointerleave", onLeave);
@@ -651,6 +683,7 @@ export function PsnGlobeCanvas({
       host.removeEventListener("pointerup", onUp);
       host.removeEventListener("pointercancel", onUp);
       flights.forEach(drop);
+      flightRingGeo.dispose();
       sphere.geometry.dispose();
       (sphere.material as THREE.Material).dispose();
       ringGeo.dispose();

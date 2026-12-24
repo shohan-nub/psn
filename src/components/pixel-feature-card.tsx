@@ -31,6 +31,11 @@ import { twMerge } from "tailwind-merge";
 import { PixelPhoneFrame } from "@/components/ui/PixelPhoneFrame";
 import { useHydratedReducedMotion } from "@/lib/motion";
 import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
+import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -360,11 +365,9 @@ function PixelField({
     let w = 0;
     let h = 0;
     let effectiveCell = cell;
-    let drawInterval = 1000 / 30;
-    let raf = 0;
+    let unsubFrame: (() => void) | null = null;
     let visible = false;
     let fastScrolling = isFastScrolling();
-    let last = performance.now();
     let time = 0;
     const glow = { x: 0, y: 0, a: 0 };
     let idle = 0;
@@ -474,10 +477,9 @@ function PixelField({
       const ch = chIn ?? el.clientHeight;
       if (cw <= 0 || ch <= 0) return;
       const isNarrow = cw < 520;
-      // Adaptive grid pitch & pacing for mobile / low-core CPUs while keeping
-      // desktop crisp and visually identical.
+      // Adaptive grid pitch for mobile / low-core CPUs while running at full
+      // native display refresh rate (60/90/120/144Hz) without fixed FPS caps.
       effectiveCell = isNarrow || lowCores ? Math.max(cell, 8) : cell;
-      drawInterval = isNarrow || lowCores ? 1000 / 24 : 1000 / 30;
       // Pixel squares are grid-aligned, so DPR = 1.0 stays crisp with zero excess fill.
       const dpr = 1;
       w = cw;
@@ -733,16 +735,13 @@ function PixelField({
       ctx.globalAlpha = 1;
     };
 
-    let lastDraw = 0;
-
-    const frame = (now: number) => {
-      raf = 0;
-      if (!visible || fastScrolling || document.hidden || still) return;
-      raf = requestAnimationFrame(frame);
-      if (now - lastDraw < drawInterval) return;
-      const dt = Math.min(0.08, Math.max(0, (now - last) / 1000));
-      last = now;
-      lastDraw = now;
+    const frame = (info: FrameInfo) => {
+      if (!visible || fastScrolling || document.hidden || still) {
+        stopLoop();
+        return;
+      }
+      if (shouldSkipAdaptiveFrame(info, pointer.current.on)) return;
+      const dt = info.dt;
       time += dt;
       if (reveal.current === -2) reveal.current = time;
       const p = pointer.current;
@@ -774,15 +773,15 @@ function PixelField({
     };
 
     const startLoop = () => {
-      if (raf || still || !visible || fastScrolling || document.hidden) return;
-      last = performance.now();
-      lastDraw = 0;
-      raf = requestAnimationFrame(frame);
+      if (unsubFrame || still || !visible || fastScrolling || document.hidden) {
+        return;
+      }
+      unsubFrame = subscribeFrame(frame, { priority: 30 });
     };
     const stopLoop = () => {
-      if (!raf) return;
-      cancelAnimationFrame(raf);
-      raf = 0;
+      if (!unsubFrame) return;
+      unsubFrame();
+      unsubFrame = null;
     };
 
     const onVisibility = () => {

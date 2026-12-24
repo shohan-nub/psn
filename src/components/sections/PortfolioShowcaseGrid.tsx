@@ -120,90 +120,91 @@ export function PortfolioShowcaseGrid({
     let cancelled = false;
     let ctx: { revert: () => void } | null = null;
 
-    void Promise.all([import("gsap"), import("gsap/ScrollTrigger")]).then(
-      ([{ default: gsap }, { ScrollTrigger }]) => {
-        if (cancelled) return;
-        gsap.registerPlugin(ScrollTrigger);
+    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
+      if (cancelled) return;
+      const { gsap } = ensureGsapScrollTrigger();
 
-        ctx = gsap.context(() => {
-          const stage = pinStageRef.current;
-          const viewport = galleryViewportRef.current;
-          if (!stage || !viewport) return;
+      ctx = gsap.context(() => {
+        const stage = pinStageRef.current;
+        const viewport = galleryViewportRef.current;
+        if (!stage || !viewport) return;
 
-          const colAttr =
-            mode === "desktop" ? "[data-work-col]" : "[data-tablet-col]";
-          const cols = Array.from(
-            viewport.querySelectorAll<HTMLElement>(colAttr),
+        const colAttr =
+          mode === "desktop" ? "[data-work-col]" : "[data-tablet-col]";
+        const cols = Array.from(
+          viewport.querySelectorAll<HTMLElement>(colAttr),
+        );
+        if (cols.length === 0) return;
+
+        const catCount = Math.max(1, categories.length);
+        const startOffsets = mode === "desktop" ? [16, 70, 4] : [14, 60];
+        const extraEndOffsets = mode === "desktop" ? [0, 36, -14] : [0, 24];
+
+        // Batch DOM geometry measurements once per refresh instead of reading
+        // `clientHeight` / `scrollHeight` repeatedly for each column & end distance.
+        let cachedTravels = cols.map(() => 0);
+        let cachedPinDistance = 640;
+
+        const measureGeometry = () => {
+          const vpH = Math.max(440, viewport.clientHeight);
+          let maxTravel = 0;
+          cachedTravels = cols.map((el, idx) => {
+            const baseTravel = Math.max(0, el.scrollHeight - vpH + 44);
+            const travel = Math.max(0, baseTravel + (extraEndOffsets[idx] ?? 0));
+            if (travel > maxTravel) maxTravel = travel;
+            return travel;
+          });
+          cachedPinDistance = Math.max(
+            Math.round(vpH * 1.45),
+            Math.round(maxTravel * 1.15),
           );
-          if (cols.length === 0) return;
+        };
+        measureGeometry();
 
-          const catCount = Math.max(1, categories.length);
-          const startOffsets = mode === "desktop" ? [16, 70, 4] : [14, 60];
-          const extraEndOffsets = mode === "desktop" ? [0, 36, -14] : [0, 24];
-
-          const getViewportH = () => Math.max(440, viewport.clientHeight);
-          const getColTravel = (el: HTMLElement, idx: number) => {
-            const baseTravel = Math.max(
-              0,
-              el.scrollHeight - getViewportH() + 44,
-            );
-            return Math.max(0, baseTravel + (extraEndOffsets[idx] ?? 0));
-          };
-          const getPinDistance = () => {
-            const maxTravel = cols.reduce(
-              (max, el, idx) => Math.max(max, getColTravel(el, idx)),
-              0,
-            );
-            return Math.max(
-              Math.round(getViewportH() * 1.45),
-              Math.round(maxTravel * 1.15),
-            );
-          };
-
-          const tl = gsap.timeline({
-            scrollTrigger: {
-              trigger: stage,
-              start: "top top",
-              end: () => `+=${getPinDistance()}`,
-              pin: true,
-              pinSpacing: true,
-              scrub: 0.42,
-              anticipatePin: 1,
-              invalidateOnRefresh: true,
-              onRefresh: (self) => {
-                pinTriggerRef.current = self;
-              },
-              onUpdate: (self) => {
-                pinTriggerRef.current = self;
-                const next = Math.min(
-                  catCount - 1,
-                  Math.floor(self.progress * catCount),
-                );
-                syncActiveIndex(next);
-              },
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: stage,
+            start: "top top",
+            end: () => `+=${cachedPinDistance}`,
+            pin: true,
+            pinSpacing: true,
+            scrub: 0.42,
+            anticipatePin: 1,
+            invalidateOnRefresh: true,
+            onRefreshInit: measureGeometry,
+            onRefresh: (self) => {
+              pinTriggerRef.current = self;
             },
-          });
+            onUpdate: (self) => {
+              pinTriggerRef.current = self;
+              const next = Math.min(
+                catCount - 1,
+                Math.floor(self.progress * catCount),
+              );
+              syncActiveIndex(next);
+            },
+          },
+        });
 
-          cols.forEach((col, idx) => {
-            const startY = startOffsets[idx] ?? 32;
-            tl.fromTo(
-              col,
-              { y: startY, force3D: true },
-              {
-                y: () => -getColTravel(col, idx),
-                ease: "none",
-                force3D: true,
-              },
-              0,
-            );
-          });
+        cols.forEach((col, idx) => {
+          const startY = startOffsets[idx] ?? 32;
+          tl.fromTo(
+            col,
+            { y: startY, force3D: true },
+            {
+              y: () => -(cachedTravels[idx] ?? 0),
+              ease: "none",
+              force3D: true,
+            },
+            0,
+          );
+        });
 
-          if (tl.scrollTrigger) {
-            pinTriggerRef.current = tl.scrollTrigger;
-          }
-        }, rootRef);
-      },
-    );
+        if (tl.scrollTrigger) {
+          pinTriggerRef.current = tl.scrollTrigger;
+        }
+      }, rootRef);
+    });
 
     return () => {
       cancelled = true;

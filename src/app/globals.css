@@ -418,6 +418,7 @@ body {
 
 [data-marquee-section][data-marquee-active="false"] .psn-marquee-track {
   animation-play-state: paused;
+  will-change: auto;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -24,6 +24,11 @@ import {
   subscribeScrollTick,
 } from "@/lib/webgl";
 import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
+import {
   getRingUniformLocations,
   RING_FRAGMENT_SHADER,
   RING_VERTEX_SHADER,
@@ -86,17 +91,23 @@ vec3 band(vec2 p,float seed,float amp,float tilt,float lift){
   }
   float d=(q.y-y)*inversesqrt(1.+slope*slope);
   float w=.052*uw;
-  vec3 col=vec3(0.);
+  float invW0=1./w;
+  float invW1=invW0*.7407407;
+  float invW2=invW0*.5882353;
   float spreadStep=.2*us*(.6+.4*uw);
-  for(int i=0;i<5;i++){
-    float k=float(i)*.25;
-    float o=(k-.5)*spreadStep;
-    float invW=1./(w*(1.+abs(k-.5)*1.4));
-    float df=(d-o)*invW;
-    col+=pal(k)*exp(-df*df)*.68;
-  }
-  float dc=d/(w*.6);
-  float dw=d/(w*5.);
+  float df0=(d+spreadStep*.5)*invW2;
+  float df1=(d+spreadStep*.25)*invW1;
+  float df2=d*invW0;
+  float df3=(d-spreadStep*.25)*invW1;
+  float df4=(d-spreadStep*.5)*invW2;
+  vec3 col=c0*exp(-df0*df0)
+    +mix(c0,c1,.75)*exp(-df1*df1)
+    +mix(c1,c2,.5)*exp(-df2*df2)
+    +mix(c2,c3,.25)*exp(-df3*df3)
+    +c3*exp(-df4*df4);
+  col*=.68;
+  float dc=d*(invW0*1.6666667);
+  float dw=d*(invW0*.2);
   col+=vec3(1.,.98,.95)*exp(-dc*dc)*.85;
   col+=pal(.5+.35*sign(d))*exp(-dw*dw)*.1;
   return col;
@@ -293,7 +304,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       let cancelRingIdle: (() => void) | null = null;
       let pollRaf = 0;
       let ringPollRaf = 0;
-      let raf = 0;
+      let unsubFrame: (() => void) | null = null;
       let gl: WebGLRenderingContext | null = null;
       let prog: WebGLProgram | null = null;
       let ringProg: WebGLProgram | null = null;
@@ -462,6 +473,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           return;
         }
         const program = prog;
+        // Pin fullscreen quad attribute to location 0 across both Pass 1 and Pass 2
+        // so the vertex buffer & attrib pointer only bind ONCE at init (zero per-frame VBO churn).
+        ctx.bindAttribLocation(program, 0, "p");
         ctx.attachShader(program, vs);
         ctx.attachShader(program, fs);
         ctx.linkProgram(program);
@@ -482,9 +496,8 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
             ctx.STATIC_DRAW,
           );
-          const prismPosLoc = ctx.getAttribLocation(program, "p");
-          ctx.enableVertexAttribArray(prismPosLoc);
-          ctx.vertexAttribPointer(prismPosLoc, 2, ctx.FLOAT, false, 0, 0);
+          ctx.enableVertexAttribArray(0);
+          ctx.vertexAttribPointer(0, 2, ctx.FLOAT, false, 0, 0);
 
           const U = Object.fromEntries(
             [
@@ -512,7 +525,14 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           let ch = 1;
           let lastCssW = 0;
           let lastCssH = 0;
-          let drawInterval = 0;
+          let lastBoundProg: WebGLProgram | null = null;
+          let lastResW = -1;
+          let lastResH = -1;
+          let lastCalmVal = -1;
+          let lastScrollOff = Number.NaN;
+          let lastMx = Number.NaN;
+          let lastMy = Number.NaN;
+          let lastMon = Number.NaN;
           const lowCores =
             typeof navigator !== "undefined" &&
             (navigator.hardwareConcurrency || 8) <= 4;
@@ -542,7 +562,6 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                 : lowCores
                   ? 0.65
                   : 0.78;
-            drawInterval = isNarrow ? 1000 / 32 : lowCores ? 1000 / 36 : 0;
             activeDpr = Math.min(cap, window.devicePixelRatio || 1);
             cw = Math.max(1, Math.round(wCss * activeDpr));
             ch = Math.max(1, Math.round(hCss * activeDpr));
@@ -555,7 +574,10 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
 
           const syncStaticUniforms = () => {
             const p = params.current;
-            ctx.useProgram(program);
+            if (lastBoundProg !== program) {
+              ctx.useProgram(program);
+              lastBoundProg = program;
+            }
             ctx.uniform3fv(U.c0!, p.palette.c0);
             ctx.uniform3fv(U.c1!, p.palette.c1);
             ctx.uniform3fv(U.c2!, p.palette.c2);
@@ -574,24 +596,39 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             if (ctx.isContextLost()) return;
 
             // Pass 1: PrismFlow background (+ Hero readability calm when ring layer is active)
-            ctx.disable(ctx.BLEND);
-            ctx.useProgram(program);
-            ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
-            ctx.enableVertexAttribArray(prismPosLoc);
-            ctx.vertexAttribPointer(prismPosLoc, 2, ctx.FLOAT, false, 0, 0);
+            if (lastBoundProg !== program) {
+              ctx.useProgram(program);
+              lastBoundProg = program;
+            }
             if (paletteDirty.current) syncStaticUniforms();
 
             const ptr = pointer.current;
             const heroVisible =
               params.current.enableHeroRing && scrollYCached < roH * 1.15;
+            const calmVal = heroVisible ? 1.0 : 0.0;
             const scrollOffsetPx = scrollYCached * activeDpr;
 
-            ctx.uniform2f(U.r!, cw, ch);
+            if (lastResW !== cw || lastResH !== ch) {
+              ctx.uniform2f(U.r!, cw, ch);
+              lastResW = cw;
+              lastResH = ch;
+            }
             ctx.uniform1f(U.t!, clock.current.t);
             ctx.uniform1f(U.now!, clock.current.now);
-            ctx.uniform3f(U.m!, ptr.x, ptr.y, ptr.on);
-            ctx.uniform1f(U.uCalm!, heroVisible ? 1.0 : 0.0);
-            ctx.uniform1f(U.uScrollY!, scrollOffsetPx);
+            if (lastMx !== ptr.x || lastMy !== ptr.y || lastMon !== ptr.on) {
+              ctx.uniform3f(U.m!, ptr.x, ptr.y, ptr.on);
+              lastMx = ptr.x;
+              lastMy = ptr.y;
+              lastMon = ptr.on;
+            }
+            if (lastCalmVal !== calmVal) {
+              ctx.uniform1f(U.uCalm!, calmVal);
+              lastCalmVal = calmVal;
+            }
+            if (lastScrollOff !== scrollOffsetPx) {
+              ctx.uniform1f(U.uScrollY!, scrollOffsetPx);
+              lastScrollOff = scrollOffsetPx;
+            }
             ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
 
             // Pass 2: Consolidated 3D Liquid Glass Ring (same WebGL context, skipped once scrolled past Hero)
@@ -599,15 +636,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
               ctx.enable(ctx.BLEND);
               ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
               ctx.useProgram(ringProg);
-              ctx.enableVertexAttribArray(ringLoc.aPosition);
-              ctx.vertexAttribPointer(
-                ringLoc.aPosition,
-                2,
-                ctx.FLOAT,
-                false,
-                0,
-                0,
-              );
+              lastBoundProg = ringProg;
               uploadRingFrameUniforms(ctx, ringLoc, {
                 width: cw,
                 height: ch,
@@ -627,18 +656,17 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             }
           };
 
-          let last = performance.now();
-          let lastDraw = 0;
           const canRun = () =>
             !document.hidden &&
             !stillRef.current &&
             visibleRef.current &&
             !pausedRef.current;
 
-          const frame = (ms: number) => {
-            raf = 0;
-            if (!canRun()) return;
-            raf = requestAnimationFrame(frame);
+          const frame = (info: FrameInfo) => {
+            if (!canRun()) {
+              stop();
+              return;
+            }
 
             const heroActivelyInteracting =
               params.current.enableHeroRing &&
@@ -646,17 +674,13 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                 ringInteractCurr > 0.02 ||
                 hasPendingRingPtr);
 
-            if (
-              !heroActivelyInteracting &&
-              drawInterval > 0 &&
-              ms - lastDraw < drawInterval
-            ) {
+            // Native 60/90/120/144Hz cadence by default; skip alternate frame
+            // ONLY if sustained real frame times indicate GPU/CPU pressure.
+            if (shouldSkipAdaptiveFrame(info, heroActivelyInteracting)) {
               return;
             }
-            lastDraw = ms;
 
-            const dt = Math.min(0.05, Math.max(0, (ms - last) / 1000));
-            last = ms;
+            const dt = info.dt;
             clock.current.now += dt;
             clock.current.t += dt * params.current.speed;
 
@@ -704,14 +728,13 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           };
 
           const start = () => {
-            if (raf || !canRun()) return;
-            last = performance.now();
-            raf = requestAnimationFrame(frame);
+            if (unsubFrame || !canRun()) return;
+            unsubFrame = subscribeFrame(frame, { priority: 10 });
           };
           const stop = () => {
-            if (!raf) return;
-            cancelAnimationFrame(raf);
-            raf = 0;
+            if (!unsubFrame) return;
+            unsubFrame();
+            unsubFrame = null;
           };
 
           drawRef.current = draw;
@@ -762,6 +785,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                 return;
               }
               const rProgram = ringProg;
+              ctx.bindAttribLocation(rProgram, 0, "aPosition");
               ctx.attachShader(rProgram, rVs);
               ctx.attachShader(rProgram, rFs);
               ctx.linkProgram(rProgram);
@@ -833,7 +857,8 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
         cancelRingIdle?.();
         if (pollRaf) cancelAnimationFrame(pollRaf);
         if (ringPollRaf) cancelAnimationFrame(ringPollRaf);
-        if (raf) cancelAnimationFrame(raf);
+        unsubFrame?.();
+        unsubFrame = null;
         ro?.disconnect();
         unsubRingScroll?.();
         if (onVisibility) {

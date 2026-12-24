@@ -29,6 +29,11 @@ import {
   scheduleWebGLInit,
   subscribeFastScroll,
 } from "@/lib/webgl";
+import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -2054,7 +2059,7 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
 
       let disposed = false;
       let pollRaf = 0;
-      let raf = 0;
+      let unsubFrame: (() => void) | null = null;
       let gl: WebGLRenderingContext | null = null;
       let prog: WebGLProgram | null = null;
       let buf: WebGLBuffer | null = null;
@@ -2099,6 +2104,7 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
           return;
         }
         const program = prog;
+        ctx.bindAttribLocation(program, 0, "p");
         ctx.attachShader(program, vs);
         ctx.attachShader(program, fs);
         ctx.linkProgram(program);
@@ -2116,9 +2122,8 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
             ctx.STATIC_DRAW,
           );
-          const at = ctx.getAttribLocation(program, "p");
-          ctx.enableVertexAttribArray(at);
-          ctx.vertexAttribPointer(at, 2, ctx.FLOAT, false, 0, 0);
+          ctx.enableVertexAttribArray(0);
+          ctx.vertexAttribPointer(0, 2, ctx.FLOAT, false, 0, 0);
           const u = (n: string) => ctx.getUniformLocation(program, n);
           const U = {
             r: u("r"),
@@ -2138,7 +2143,8 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
 
           let cw = 1;
           let ch = 1;
-          let drawInterval = 0;
+          let lastResW = -1;
+          let lastResH = -1;
           const syncSize = (wCss?: number, hCss?: number) => {
             const lowCores =
               typeof navigator !== "undefined" &&
@@ -2148,7 +2154,6 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             if (w <= 0 || h <= 0) return;
             const isNarrow = w < 460;
             const dpr = Math.min(isNarrow || lowCores ? 0.75 : 1.0, window.devicePixelRatio || 1);
-            drawInterval = isNarrow || lowCores ? 1000 / 30 : 0;
             cw = Math.max(1, Math.round(w * dpr));
             ch = Math.max(1, Math.round(h * dpr));
             if (el.width !== cw || el.height !== ch) {
@@ -2176,7 +2181,11 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             if (paletteDirty.current) syncStatic();
             const ptr = pointer.current;
             const wv = wave.current;
-            ctx.uniform2f(U.r, cw, ch);
+            if (lastResW !== cw || lastResH !== ch) {
+              ctx.uniform2f(U.r, cw, ch);
+              lastResW = cw;
+              lastResH = ch;
+            }
             ctx.uniform1f(U.t, clock.current.t);
             ctx.uniform1f(U.now, clock.current.now);
             ctx.uniform2f(U.m, ptr.x, ptr.y);
@@ -2189,15 +2198,14 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             visibleRef.current &&
             !fastScrollRef.current &&
             !document.hidden;
-          let lastDraw = 0;
-          const frame = (ms: number) => {
-            raf = 0;
-            if (!canRun()) return;
-            raf = requestAnimationFrame(frame);
-            if (drawInterval > 0 && ms - lastDraw < drawInterval) return;
-            lastDraw = ms;
-            const dt = Math.min(0.05, Math.max(0, (ms - clock.current.last) / 1000));
-            clock.current.last = ms;
+
+          const frame = (info: FrameInfo) => {
+            if (!canRun()) {
+              stop();
+              return;
+            }
+            if (shouldSkipAdaptiveFrame(info)) return;
+            const dt = info.dt;
             clock.current.now += dt;
             clock.current.t += dt * params.current.speed;
             const ptr = pointer.current;
@@ -2207,14 +2215,13 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             draw();
           };
           const start = () => {
-            if (raf || !canRun()) return;
-            clock.current.last = performance.now();
-            raf = requestAnimationFrame(frame);
+            if (unsubFrame || !canRun()) return;
+            unsubFrame = subscribeFrame(frame, { priority: 30 });
           };
           const stop = () => {
-            if (!raf) return;
-            cancelAnimationFrame(raf);
-            raf = 0;
+            if (!unsubFrame) return;
+            unsubFrame();
+            unsubFrame = null;
           };
 
           drawRef.current = draw;
@@ -2270,7 +2277,8 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
         disposed = true;
         cancelQueued();
         if (pollRaf) cancelAnimationFrame(pollRaf);
-        if (raf) cancelAnimationFrame(raf);
+        unsubFrame?.();
+        unsubFrame = null;
         ro?.disconnect();
         if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
         drawRef.current = null;

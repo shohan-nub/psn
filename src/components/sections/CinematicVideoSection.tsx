@@ -134,6 +134,7 @@ function applyPinnedFrameStyles(
   winEl: HTMLDivElement,
   mediaEl: HTMLDivElement,
   shadowEl: HTMLDivElement | null,
+  syncStaticLayout = true,
 ) {
   const safeW = Math.max(320, stageW);
   const safeH = Math.max(320, stageH);
@@ -171,11 +172,13 @@ function applyPinnedFrameStyles(
     winEl.style.clipPath = clipValue;
     winEl.style.setProperty("-webkit-clip-path", clipValue);
 
-    mediaEl.style.position = "absolute";
-    mediaEl.style.left = "50%";
-    mediaEl.style.top = "50%";
-    mediaEl.style.width = `${vidW.toFixed(2)}px`;
-    mediaEl.style.height = `${vidH.toFixed(2)}px`;
+    if (syncStaticLayout) {
+      mediaEl.style.position = "absolute";
+      mediaEl.style.left = "50%";
+      mediaEl.style.top = "50%";
+      mediaEl.style.width = `${vidW.toFixed(2)}px`;
+      mediaEl.style.height = `${vidH.toFixed(2)}px`;
+    }
     mediaEl.style.transform = `translate3d(-50%, calc(-50% + ${offsetY.toFixed(2)}px), 0) scale3d(${mediaScale.toFixed(5)}, ${mediaScale.toFixed(5)}, 1)`;
 
     winEl.dataset.visibleWidth = curW.toFixed(1);
@@ -184,24 +187,28 @@ function applyPinnedFrameStyles(
     winEl.dataset.expandProgress = clampedP.toFixed(4);
 
     if (shadowEl) {
-      shadowEl.style.margin = "0";
-      shadowEl.style.left = `${Math.round(initInsetX) + 1}px`;
-      shadowEl.style.top = `${Math.round(geom.initTop) + 1}px`;
-      shadowEl.style.width = `${Math.max(0, Math.round(geom.initW) - 2)}px`;
-      shadowEl.style.height = `${Math.max(0, Math.round(geom.initH) - 2)}px`;
-      shadowEl.style.borderRadius = `${geom.restRadius}px`;
+      if (syncStaticLayout) {
+        shadowEl.style.margin = "0";
+        shadowEl.style.left = `${Math.round(initInsetX) + 1}px`;
+        shadowEl.style.top = `${Math.round(geom.initTop) + 1}px`;
+        shadowEl.style.width = `${Math.max(0, Math.round(geom.initW) - 2)}px`;
+        shadowEl.style.height = `${Math.max(0, Math.round(geom.initH) - 2)}px`;
+        shadowEl.style.borderRadius = `${geom.restRadius}px`;
+      }
       const shadowAlpha = Math.max(0, 1 - clampedP * 2.6);
       shadowEl.style.opacity = shadowAlpha.toFixed(3);
     }
     return;
   }
 
-  // Desktop & Tablet (unchanged behavior):
-  mediaEl.style.position = "";
-  mediaEl.style.left = "";
-  mediaEl.style.top = "";
-  mediaEl.style.width = "";
-  mediaEl.style.height = "";
+  // Desktop & Tablet (unchanged behavior; layout styles only synced on init/refresh):
+  if (syncStaticLayout) {
+    mediaEl.style.position = "";
+    mediaEl.style.left = "";
+    mediaEl.style.top = "";
+    mediaEl.style.width = "";
+    mediaEl.style.height = "";
+  }
 
   const curW = geom.initW + (safeW - geom.initW) * clampedP;
   const curH = geom.initH + (safeH - geom.initH) * clampedP;
@@ -237,14 +244,16 @@ function applyPinnedFrameStyles(
   winEl.dataset.expandProgress = clampedP.toFixed(4);
 
   if (shadowEl) {
-    // Kept 2px inside the resting panel box so the shadow halo never peeks
-    // through anti-aliased corner pixels while fading smoothly during expansion.
-    shadowEl.style.margin = "";
-    shadowEl.style.left = "";
-    shadowEl.style.top = "";
-    shadowEl.style.width = `${Math.max(0, Math.round(geom.initW) - 2)}px`;
-    shadowEl.style.height = `${Math.max(0, Math.round(geom.initH) - 2)}px`;
-    shadowEl.style.borderRadius = `${geom.restRadius}px`;
+    if (syncStaticLayout) {
+      // Kept 2px inside the resting panel box so the shadow halo never peeks
+      // through anti-aliased corner pixels while fading smoothly during expansion.
+      shadowEl.style.margin = "";
+      shadowEl.style.left = "";
+      shadowEl.style.top = "";
+      shadowEl.style.width = `${Math.max(0, Math.round(geom.initW) - 2)}px`;
+      shadowEl.style.height = `${Math.max(0, Math.round(geom.initH) - 2)}px`;
+      shadowEl.style.borderRadius = `${geom.restRadius}px`;
+    }
     const shadowAlpha = Math.max(0, 1 - clampedP * 2.6);
     shadowEl.style.opacity = shadowAlpha.toFixed(3);
   }
@@ -424,116 +433,111 @@ export function CinematicVideoSection({
     let bodyResizeObserver: ResizeObserver | null = null;
     let refreshRaf = 0;
 
-    void Promise.all([import("gsap"), import("gsap/ScrollTrigger")]).then(
-      ([{ default: gsap }, { ScrollTrigger }]) => {
-        if (cancelled) return;
-        gsap.registerPlugin(ScrollTrigger);
+    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
+      if (cancelled) return;
+      const { gsap, ScrollTrigger } = ensureGsapScrollTrigger();
 
-        const stage = stageRef.current;
-        const winEl = windowRef.current;
-        const mediaEl = mediaRef.current;
-        const shadowEl = shadowRef.current;
-        if (!stage || !winEl || !mediaEl) return;
+      const stage = stageRef.current;
+      const winEl = windowRef.current;
+      const mediaEl = mediaRef.current;
+      const shadowEl = shadowRef.current;
+      if (!stage || !winEl || !mediaEl) return;
 
-        ctx = gsap.context(() => {
-          let geom = computeRestingGeometry(
-            stage.clientWidth,
-            stage.clientHeight,
+      ctx = gsap.context(() => {
+        // Cache stage dimensions on init/refresh — zero DOM layout reads during
+        // 60/90/120/144Hz scroll scrubbing!
+        let stageW = stage.clientWidth;
+        let stageH = stage.clientHeight;
+        let geom = computeRestingGeometry(stageW, stageH, mode);
+        const state = { p: 0 };
+        let lastApplied = -1;
+
+        const syncStageDimensions = () => {
+          stageW = stage.clientWidth;
+          stageH = stage.clientHeight;
+          geom = computeRestingGeometry(stageW, stageH, mode);
+        };
+
+        const applyExpansion = (force = false) => {
+          const p = state.p;
+          if (!force && Math.abs(p - lastApplied) < 0.0003) return;
+          lastApplied = p;
+          applyPinnedFrameStyles(
+            p,
+            stageW,
+            stageH,
             mode,
+            geom,
+            winEl,
+            mediaEl,
+            shadowEl,
+            force,
           );
-          const state = { p: 0 };
-          let lastApplied = -1;
+        };
 
-          const applyExpansion = (force = false) => {
-            const p = state.p;
-            if (!force && Math.abs(p - lastApplied) < 0.0003) return;
-            lastApplied = p;
-            applyPinnedFrameStyles(
-              p,
-              stage.clientWidth,
-              stage.clientHeight,
-              mode,
-              geom,
-              winEl,
-              mediaEl,
-              shadowEl,
-            );
-          };
+        applyExpansion(true);
 
-          applyExpansion(true);
+        const endDistance =
+          mode === "desktop"
+            ? "+=145%"
+            : mode === "tablet"
+              ? "+=110%"
+              : "+=115%";
+        const scrubDuration = mode === "mobile" ? 0.36 : 0.42;
 
-          const endDistance =
-            mode === "desktop"
-              ? "+=145%"
-              : mode === "tablet"
-                ? "+=110%"
-                : "+=115%";
-          const scrubDuration = mode === "mobile" ? 0.36 : 0.42;
-
-          const tl = gsap.timeline({
-            scrollTrigger: {
-              trigger: stage,
-              start: "top top",
-              end: endDistance,
-              pin: true,
-              pinSpacing: true,
-              scrub: scrubDuration,
-              anticipatePin: 1,
-              invalidateOnRefresh: true,
-              refreshPriority: -1,
-              onRefreshInit: () => {
-                geom = computeRestingGeometry(
-                  stage.clientWidth,
-                  stage.clientHeight,
-                  mode,
-                );
-              },
-              onRefresh: () => {
-                geom = computeRestingGeometry(
-                  stage.clientWidth,
-                  stage.clientHeight,
-                  mode,
-                );
-                applyExpansion(true);
-              },
+        const tl = gsap.timeline({
+          scrollTrigger: {
+            trigger: stage,
+            start: "top top",
+            end: endDistance,
+            pin: true,
+            pinSpacing: true,
+            scrub: scrubDuration,
+            anticipatePin: 1,
+            invalidateOnRefresh: true,
+            refreshPriority: -1,
+            onRefreshInit: syncStageDimensions,
+            onRefresh: () => {
+              syncStageDimensions();
+              applyExpansion(true);
             },
+          },
+        });
+
+        // Smooth cinematic expansion (0.00 -> 1.16) followed by a poised
+        // full-viewport cinema dwell (1.16 -> 1.45) before natural unpin.
+        tl.to(
+          state,
+          {
+            p: 1,
+            duration: 1.16,
+            ease: "power2.inOut",
+            onUpdate: () => applyExpansion(false),
+          },
+          0,
+        ).to({}, { duration: 0.29 }, 1.16);
+      }, sectionRef);
+
+      // Automatically resync ScrollTrigger offsets if dynamically hydrated
+      // pinned sections above (WhatWeCreate / PortfolioShowcaseGrid) change
+      // document height after this section mounts.
+      let prevBodyHeight = document.body.scrollHeight;
+      if (typeof ResizeObserver !== "undefined") {
+        bodyResizeObserver = new ResizeObserver(() => {
+          const nextHeight = document.body.scrollHeight;
+          if (Math.abs(nextHeight - prevBodyHeight) < 8) return;
+          prevBodyHeight = nextHeight;
+          if (refreshRaf) window.cancelAnimationFrame(refreshRaf);
+          refreshRaf = window.requestAnimationFrame(() => {
+            refreshRaf = 0;
+            ScrollTrigger.refresh();
           });
+        });
+        bodyResizeObserver.observe(document.body);
+      }
 
-          // Smooth cinematic expansion (0.00 -> 1.16) followed by a poised
-          // full-viewport cinema dwell (1.16 -> 1.45) before natural unpin.
-          tl.to(
-            state,
-            {
-              p: 1,
-              duration: 1.16,
-              ease: "power2.inOut",
-              onUpdate: () => applyExpansion(false),
-            },
-            0,
-          ).to({}, { duration: 0.29 }, 1.16);
-        }, sectionRef);
-
-        // Automatically resync ScrollTrigger offsets if dynamically hydrated
-        // pinned sections above (WhatWeCreate / PortfolioShowcaseGrid) change
-        // document height after this section mounts.
-        let prevBodyHeight = document.body.scrollHeight;
-        if (typeof ResizeObserver !== "undefined") {
-          bodyResizeObserver = new ResizeObserver(() => {
-            const nextHeight = document.body.scrollHeight;
-            if (Math.abs(nextHeight - prevBodyHeight) < 8) return;
-            prevBodyHeight = nextHeight;
-            if (refreshRaf) window.cancelAnimationFrame(refreshRaf);
-            refreshRaf = window.requestAnimationFrame(() => {
-              refreshRaf = 0;
-              ScrollTrigger.refresh();
-            });
-          });
-          bodyResizeObserver.observe(document.body);
-        }
-
-        ScrollTrigger.refresh();
-      },
-    );
+      ScrollTrigger.refresh();
+    });
 
     return () => {
       cancelled = true;

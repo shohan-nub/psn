@@ -17,6 +17,12 @@ import { type ClassValue, clsx } from "clsx";
 import { motion, useInView } from "motion/react";
 import { twMerge } from "tailwind-merge";
 import { PSN_EASE, useHydratedReducedMotion } from "@/lib/motion";
+import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
+import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
 
 function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
@@ -86,34 +92,47 @@ function ContourCanvas({
     let cols = 0;
     let rows = 0;
     let field = new Float32Array(0);
-    let raf = 0;
+    let unsubFrame: (() => void) | null = null;
     let visible = false;
-    let last = performance.now();
+    let fastScrolling = isFastScrolling();
     let time = 3.2;
 
-    const size = () => {
+    const size = (cwIn?: number, chIn?: number) => {
       const dpr = Math.min(1.5, window.devicePixelRatio || 1);
-      w = el.clientWidth;
-      h = el.clientHeight;
+      w = cwIn ?? el.clientWidth;
+      h = chIn ?? el.clientHeight;
       if (w === 0 || h === 0) return;
-      el.width = Math.round(w * dpr);
-      el.height = Math.round(h * dpr);
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (el.width !== pw || el.height !== ph) {
+        el.width = pw;
+        el.height = ph;
+      }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       cols = Math.ceil(w / CELL) + 1;
       rows = Math.ceil(h / CELL) + 1;
-      field = new Float32Array(cols * rows);
+      const needed = cols * rows;
+      if (field.length !== needed) {
+        field = new Float32Array(needed);
+      }
     };
 
     const sample = () => {
       const t = time * speed;
       const z = 0.0042 / scale;
+      const z2 = z * 2.1;
+      const ox1 = t * 0.036;
+      const oy1 = -t * 0.022;
+      const ox2 = -t * 0.024;
       for (let j = 0; j < rows; j++) {
+        const y = j * CELL;
+        const yz1 = y * z + oy1;
+        const yz2 = y * z2 + 3.1;
+        const rowOff = j * cols;
         for (let i = 0; i < cols; i++) {
           const x = i * CELL;
-          const y = j * CELL;
-          field[j * cols + i] =
-            noise(x * z + t * 0.036, y * z - t * 0.022) * 0.65 +
-            noise(x * z * 2.1 - t * 0.024, y * z * 2.1 + 3.1) * 0.35;
+          field[rowOff + i] =
+            noise(x * z + ox1, yz1) * 0.65 + noise(x * z2 + ox2, yz2) * 0.35;
         }
       }
     };
@@ -135,17 +154,21 @@ function ContourCanvas({
       const step = 1 / (lines + 1);
       const minor = new Path2D();
       const major = new Path2D();
-      const at = (i: number, j: number) => field[j * cols + i]!;
 
+      // Zero-allocation marching squares (no closures or tuple arrays per cell).
       for (let l = 1; l <= lines; l++) {
         const lv = 0.16 + l * step * 0.74;
         const p = l % 4 === 0 ? major : minor;
         for (let j = 0; j < rows - 1; j++) {
+          const row0 = j * cols;
+          const row1 = row0 + cols;
+          const y = j * CELL;
+          const y1 = y + CELL;
           for (let i = 0; i < cols - 1; i++) {
-            const a = at(i, j);
-            const b = at(i + 1, j);
-            const c = at(i + 1, j + 1);
-            const d = at(i, j + 1);
+            const a = field[row0 + i]!;
+            const b = field[row0 + i + 1]!;
+            const c = field[row1 + i + 1]!;
+            const d = field[row1 + i]!;
             const k =
               (a > lv ? 8 : 0) |
               (b > lv ? 4 : 0) |
@@ -154,54 +177,79 @@ function ContourCanvas({
             if (k === 0 || k === 15) continue;
 
             const x = i * CELL;
-            const y = j * CELL;
-            const top = () => [x + ((lv - a) / (b - a)) * CELL, y] as const;
-            const right = () =>
-              [x + CELL, y + ((lv - b) / (c - b)) * CELL] as const;
-            const bottom = () =>
-              [x + ((lv - d) / (c - d)) * CELL, y + CELL] as const;
-            const left = () => [x, y + ((lv - a) / (d - a)) * CELL] as const;
-            const seg = (
-              p1: readonly [number, number],
-              p2: readonly [number, number],
-            ) => {
-              p.moveTo(p1[0], p1[1]);
-              p.lineTo(p2[0], p2[1]);
-            };
+            const x1 = x + CELL;
 
             switch (k) {
               case 1:
-              case 14:
-                seg(left(), bottom());
+              case 14: {
+                const ly = y + ((lv - a) / (d - a)) * CELL;
+                const bx = x + ((lv - d) / (c - d)) * CELL;
+                p.moveTo(x, ly);
+                p.lineTo(bx, y1);
                 break;
+              }
               case 2:
-              case 13:
-                seg(bottom(), right());
+              case 13: {
+                const bx = x + ((lv - d) / (c - d)) * CELL;
+                const ry = y + ((lv - b) / (c - b)) * CELL;
+                p.moveTo(bx, y1);
+                p.lineTo(x1, ry);
                 break;
+              }
               case 3:
-              case 12:
-                seg(left(), right());
+              case 12: {
+                const ly = y + ((lv - a) / (d - a)) * CELL;
+                const ry = y + ((lv - b) / (c - b)) * CELL;
+                p.moveTo(x, ly);
+                p.lineTo(x1, ry);
                 break;
+              }
               case 4:
-              case 11:
-                seg(top(), right());
+              case 11: {
+                const tx = x + ((lv - a) / (b - a)) * CELL;
+                const ry = y + ((lv - b) / (c - b)) * CELL;
+                p.moveTo(tx, y);
+                p.lineTo(x1, ry);
                 break;
-              case 5:
-                seg(left(), top());
-                seg(bottom(), right());
+              }
+              case 5: {
+                const ly = y + ((lv - a) / (d - a)) * CELL;
+                const tx = x + ((lv - a) / (b - a)) * CELL;
+                const bx = x + ((lv - d) / (c - d)) * CELL;
+                const ry = y + ((lv - b) / (c - b)) * CELL;
+                p.moveTo(x, ly);
+                p.lineTo(tx, y);
+                p.moveTo(bx, y1);
+                p.lineTo(x1, ry);
                 break;
+              }
               case 6:
-              case 9:
-                seg(top(), bottom());
+              case 9: {
+                const tx = x + ((lv - a) / (b - a)) * CELL;
+                const bx = x + ((lv - d) / (c - d)) * CELL;
+                p.moveTo(tx, y);
+                p.lineTo(bx, y1);
                 break;
+              }
               case 7:
-              case 8:
-                seg(left(), top());
+              case 8: {
+                const ly = y + ((lv - a) / (d - a)) * CELL;
+                const tx = x + ((lv - a) / (b - a)) * CELL;
+                p.moveTo(x, ly);
+                p.lineTo(tx, y);
                 break;
-              case 10:
-                seg(left(), bottom());
-                seg(top(), right());
+              }
+              case 10: {
+                const ly = y + ((lv - a) / (d - a)) * CELL;
+                const bx = x + ((lv - d) / (c - d)) * CELL;
+                const tx = x + ((lv - a) / (b - a)) * CELL;
+                const ry = y + ((lv - b) / (c - b)) * CELL;
+                p.moveTo(x, ly);
+                p.lineTo(bx, y1);
+                p.moveTo(tx, y);
+                p.lineTo(x1, ry);
                 break;
+              }
             }
           }
         }
@@ -227,19 +275,45 @@ function ContourCanvas({
       ctx.restore();
     };
 
-    const tick = (now: number) => {
-      raf = requestAnimationFrame(tick);
-      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-      last = now;
-      if (!visible) return;
-      time += dt;
+    const tick = (info: FrameInfo) => {
+      if (!visible || fastScrolling || still || document.hidden) {
+        stopLoop();
+        return;
+      }
+      if (shouldSkipAdaptiveFrame(info)) return;
+      time += info.dt;
       if (reveal.current === -2) reveal.current = time;
       draw();
     };
 
+    const startLoop = () => {
+      if (unsubFrame || still || !visible || fastScrolling || document.hidden) {
+        return;
+      }
+      unsubFrame = subscribeFrame(tick, { priority: 35 });
+    };
+
+    const stopLoop = () => {
+      if (!unsubFrame) return;
+      unsubFrame();
+      unsubFrame = null;
+    };
+
+    const unsubFast = subscribeFastScroll((fast) => {
+      fastScrolling = fast;
+      if (fast) stopLoop();
+      else startLoop();
+    });
+
+    const onVisibility = () => {
+      if (document.hidden) stopLoop();
+      else startLoop();
+    };
+
     size();
-    const ro = new ResizeObserver(() => {
-      size();
+    const ro = new ResizeObserver((entries) => {
+      const cr = entries[0]?.contentRect;
+      size(cr?.width, cr?.height);
       if (still || visible) draw();
     });
     ro.observe(el);
@@ -247,22 +321,28 @@ function ContourCanvas({
     const io = new IntersectionObserver(
       ([entry]) => {
         visible = Boolean(entry?.isIntersecting);
-        if (visible && still) draw();
+        if (visible) {
+          if (still) draw();
+          else startLoop();
+        } else {
+          stopLoop();
+        }
       },
       { rootMargin: "120px 0px", threshold: 0.01 },
     );
     io.observe(el);
+    document.addEventListener("visibilitychange", onVisibility);
 
     if (still) {
       draw();
-    } else {
-      raf = requestAnimationFrame(tick);
     }
 
     return () => {
-      cancelAnimationFrame(raf);
+      stopLoop();
+      unsubFast();
       ro.disconnect();
       io.disconnect();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [color, lines, scale, speed, still, reveal]);
 

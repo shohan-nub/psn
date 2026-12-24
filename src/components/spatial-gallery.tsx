@@ -24,7 +24,13 @@ import {
   nudgeWebGLQueue,
   scheduleWebGLInit,
   subscribeFastScroll,
+  subscribeScrollTick,
 } from "@/lib/webgl";
+import {
+  shouldSkipAdaptiveFrame,
+  subscribeFrame,
+  type FrameInfo,
+} from "@/lib/raf";
 
 // cn(): merges Tailwind classes, later ones win.
 /** Merge Tailwind classes, letting later classes win conflicts. */
@@ -1189,16 +1195,13 @@ export const SpatialGallery = React.forwardRef<
     };
   }, [itemsKey, epoch]);
 
-  // Self-contained RAF loop (zero GSAP dependency, zero React re-renders on
-  // visibility/fast-scroll changes): pauses cleanly offscreen, during rapid
-  // scroll flicks, behind the solid title veil, or in a hidden tab.
+  // Shared refresh-rate-aware RAF subscription (zero competing RAF loops,
+  // zero hardcoded 32 FPS cap, zero React re-renders on visibility/fast-scroll
+  // changes): adapts natively to 60/90/120/144Hz displays and pauses cleanly
+  // offscreen, during rapid scroll flicks, behind the solid title veil, or in
+  // a hidden tab.
   React.useEffect(() => {
-    let rafId = 0;
-    let last = performance.now();
-    let lastDraw = 0;
-    const lowCores =
-      typeof navigator !== "undefined" &&
-      (navigator.hardwareConcurrency || 8) <= 4;
+    let unsubFrame: (() => void) | null = null;
 
     const canRun = () =>
       !!frameRef.current &&
@@ -1207,29 +1210,23 @@ export const SpatialGallery = React.forwardRef<
       !fastScrollRef.current &&
       !document.hidden;
 
-    const tick = (now: number) => {
-      rafId = 0;
-      if (!canRun()) return;
-      rafId = requestAnimationFrame(tick);
-      const isNarrow = window.innerWidth < 768;
-      const minInterval = isNarrow || lowCores ? 1000 / 32 : 0;
-      if (minInterval > 0 && now - lastDraw < minInterval) return;
-      const deltaMs = now - last;
-      last = now;
-      lastDraw = now;
-      frameRef.current?.(now / 1000, deltaMs);
+    const tick = (info: FrameInfo) => {
+      if (!canRun()) {
+        stop();
+        return;
+      }
+      if (shouldSkipAdaptiveFrame(info, pointer.current.dragging)) return;
+      frameRef.current?.(info.now / 1000, info.dt * 1000);
     };
 
     const start = () => {
-      if (rafId || !canRun()) return;
-      last = performance.now();
-      lastDraw = 0;
-      rafId = requestAnimationFrame(tick);
+      if (unsubFrame || !canRun()) return;
+      unsubFrame = subscribeFrame(tick, { priority: 20 });
     };
     const stop = () => {
-      if (!rafId) return;
-      cancelAnimationFrame(rafId);
-      rafId = 0;
+      if (!unsubFrame) return;
+      unsubFrame();
+      unsubFrame = null;
     };
     const sync = () => {
       if (canRun()) start();
@@ -1247,11 +1244,45 @@ export const SpatialGallery = React.forwardRef<
     };
   }, []);
 
+  // Cache root bounding rect on resize/scroll so pointermove never forces layout.
+  const cachedRectRef = React.useRef<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+    dirty: boolean;
+  }>({ left: 0, top: 0, width: 0, height: 0, dirty: true });
+
+  React.useEffect(() => {
+    if (!interactive) return;
+    const node = root.current;
+    if (!node) return;
+    const markDirty = () => {
+      cachedRectRef.current.dirty = true;
+    };
+    const ro =
+      typeof ResizeObserver !== "undefined" ? new ResizeObserver(markDirty) : null;
+    ro?.observe(node);
+    const unsubScroll = subscribeScrollTick(markDirty);
+    return () => {
+      ro?.disconnect();
+      unsubScroll();
+    };
+  }, [interactive]);
+
   const toLocal = (e: React.PointerEvent) => {
-    const r = e.currentTarget.getBoundingClientRect();
+    const cache = cachedRectRef.current;
+    if (cache.dirty || cache.width <= 0 || cache.height <= 0) {
+      const r = e.currentTarget.getBoundingClientRect();
+      cache.left = r.left;
+      cache.top = r.top;
+      cache.width = Math.max(1, r.width);
+      cache.height = Math.max(1, r.height);
+      cache.dirty = false;
+    }
     return {
-      x: ((e.clientX - r.left) / r.width) * 2 - 1,
-      y: -(((e.clientY - r.top) / r.height) * 2 - 1),
+      x: ((e.clientX - cache.left) / cache.width) * 2 - 1,
+      y: -(((e.clientY - cache.top) / cache.height) * 2 - 1),
     };
   };
 

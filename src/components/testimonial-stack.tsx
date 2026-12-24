@@ -372,36 +372,66 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
       { scope: root, dependencies: [n, width, height] },
     );
 
-    // Autoplay pauses for a hand on the stack, keyboard focus, being off screen or a hidden tab.
+    // Autoplay arms a timer ONLY while intersecting and tab-visible (zero offscreen wakeups).
     const paused = React.useRef({ hover: false, focus: false, away: true });
     React.useEffect(() => {
       if (!autoplay || still || n < 2) return;
       const el = root.current;
-      const io =
-        el && typeof IntersectionObserver !== "undefined"
-          ? new IntersectionObserver(([e]) => void (paused.current.away = !e?.isIntersecting), { threshold: 0.3 })
-          : null;
-      if (el && io) io.observe(el);
-      else paused.current.away = false;
-      const t = window.setInterval(() => {
-        const p = paused.current;
-        if (
-          !dealt.current ||
-          p.hover ||
-          p.focus ||
-          p.away ||
-          dragging.current ||
-          isFastScrolling() ||
-          document.hidden
-        ) {
+      const delayMs = Math.max(1500, autoplay);
+      let timerId = 0;
+
+      const clearTimer = () => {
+        if (timerId) {
+          window.clearInterval(timerId);
+          timerId = 0;
+        }
+      };
+
+      const syncTimer = () => {
+        if (paused.current.away || document.hidden) {
+          clearTimer();
           return;
         }
-        // A different way each time, like a hand would throw it.
-        sendBack((["left", "right", "up", "down"] as const)[Math.floor(Math.random() * 4)]!);
-      }, Math.max(1500, autoplay));
+        if (timerId) return;
+        timerId = window.setInterval(() => {
+          const p = paused.current;
+          if (
+            !dealt.current ||
+            p.hover ||
+            p.focus ||
+            p.away ||
+            dragging.current ||
+            isFastScrolling() ||
+            document.hidden
+          ) {
+            return;
+          }
+          // A different way each time, like a hand would throw it.
+          sendBack((["left", "right", "up", "down"] as const)[Math.floor(Math.random() * 4)]!);
+        }, delayMs);
+      };
+
+      const io =
+        el && typeof IntersectionObserver !== "undefined"
+          ? new IntersectionObserver(
+              ([e]) => {
+                paused.current.away = !e?.isIntersecting;
+                syncTimer();
+              },
+              { threshold: 0.3 },
+            )
+          : null;
+      if (el && io) {
+        io.observe(el);
+      } else {
+        paused.current.away = false;
+        syncTimer();
+      }
+      document.addEventListener("visibilitychange", syncTimer);
       return () => {
-        window.clearInterval(t);
+        clearTimer();
         io?.disconnect();
+        document.removeEventListener("visibilitychange", syncTimer);
       };
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [autoplay, still, n]);
