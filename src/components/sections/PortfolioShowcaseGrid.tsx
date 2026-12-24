@@ -8,11 +8,14 @@ import {
   portfolioCategories,
   portfolioItems,
   type PortfolioCategory,
+  type PortfolioCategoryId,
   type PortfolioItem,
 } from "@/data/portfolio";
+import { CmsMediaView } from "@/components/cms/CmsMediaView";
 import { PortfolioShowcaseCard } from "@/components/portfolio/PortfolioShowcaseCard";
 import { ArrowUpRight } from "@/components/ui/icons";
 import { PixelPhoneFrame } from "@/components/ui/PixelPhoneFrame";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import {
   PSN_DURATION,
   PSN_EASE,
@@ -36,6 +39,7 @@ interface PinTriggerHandle {
 export interface PortfolioShowcaseGridProps {
   items?: readonly PortfolioItem[];
   categories?: readonly PortfolioCategory[];
+  categoryMedia?: Partial<Record<PortfolioCategoryId, ResolvedSlotMedia | null>>;
 }
 
 /**
@@ -53,6 +57,7 @@ export interface PortfolioShowcaseGridProps {
 export function PortfolioShowcaseGrid({
   items = portfolioItems,
   categories = portfolioCategories,
+  categoryMedia,
 }: PortfolioShowcaseGridProps) {
   const rootRef = React.useRef<HTMLDivElement>(null);
   const pinStageRef = React.useRef<HTMLDivElement>(null);
@@ -245,56 +250,80 @@ export function PortfolioShowcaseGrid({
   const nextCategoryIndex = (safeIndex + 1) % categories.length;
   const nextMobileCategory = categories[nextCategoryIndex]!;
 
+  const activeCategoryMedia = categoryMedia?.[activeCategory.id] ?? null;
+
   /**
    * Minimal, spacious editorial portfolio interface inside `PixelPhoneFrame`.
    * Displays only the active category's editorial heading and single concise
-   * supporting sentence on a subtle frosted matte-glass surface over `#F4F5F0`,
+   * supporting sentence on a subtle frosted matte-glass surface over `#F4F5F0`
+   * (or the category's CMS-assigned image/video backdrop when configured),
    * paired with restrained category selectors synchronized with the gallery.
    */
   const renderPhoneScreen = () => (
-    <div className="relative flex h-full flex-col justify-between overflow-hidden bg-[#F4F5F0] px-4 pb-6 pt-12 text-[#071607] @min-[280px]:px-5 @min-[280px]:pb-7 @min-[280px]:pt-14 @min-[320px]:px-6">
-      {/* Subtle studio tonal field behind the frosted matte-glass surface */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            "radial-gradient(ellipse 92% 58% at 86% 24%, rgba(20, 45, 11, 0.085) 0%, rgba(20, 45, 11, 0.025) 48%, transparent 74%), radial-gradient(ellipse 84% 56% at 14% 64%, rgba(183, 255, 0, 0.115) 0%, rgba(213, 255, 105, 0.035) 46%, transparent 72%)",
-        }}
-      />
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 300 620"
-        fill="none"
-        className="pointer-events-none absolute inset-0 size-full"
-      >
-        <path
-          d="M -28 228 C 62 172, 178 190, 328 134"
-          stroke="#142D0B"
-          strokeOpacity="0.09"
-          strokeWidth="1"
-        />
-        <path
-          d="M -20 436 C 92 396, 210 422, 328 356"
-          stroke="#142D0B"
-          strokeOpacity="0.075"
-          strokeWidth="1"
-        />
-        <circle
-          cx="250"
-          cy="176"
-          r="86"
-          stroke="#24500B"
-          strokeOpacity="0.065"
-          strokeWidth="1"
-        />
-      </svg>
+    <div className="relative flex h-full flex-col justify-between overflow-hidden bg-[#F4F5F0] px-4 pb-6 pt-12 text-[#071607] @min-[280px]:px-5 @min-[280px]:pb-7 @min-[280px]:pt-14 @min-[320px]:px-6 @min-[360px]:px-7 @min-[360px]:pb-8 @min-[360px]:pt-16">
+      {/* Optional CMS-assigned image or video for the active iPhone category */}
+      {activeCategoryMedia ? (
+        <div
+          data-iphone-category-media={activeCategory.id}
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+        >
+          <CmsMediaView
+            media={activeCategoryMedia}
+            alt={`${activeCategory.label} showcase visual`}
+            data-cms-slot={`iphone_portfolio.${activeCategoryMedia.slotKey}`}
+            className="size-full object-cover"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#F4F5F0]/50 via-[#F4F5F0]/22 to-[#F4F5F0]/86"
+          />
+        </div>
+      ) : (
+        <>
+          {/* Subtle studio tonal field behind the frosted matte-glass surface */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0"
+            style={{
+              background:
+                "radial-gradient(ellipse 92% 58% at 86% 24%, rgba(20, 45, 11, 0.085) 0%, rgba(20, 45, 11, 0.025) 48%, transparent 74%), radial-gradient(ellipse 84% 56% at 14% 64%, rgba(183, 255, 0, 0.115) 0%, rgba(213, 255, 105, 0.035) 46%, transparent 72%)",
+            }}
+          />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 300 620"
+            fill="none"
+            className="pointer-events-none absolute inset-0 size-full"
+          >
+            <path
+              d="M -28 228 C 62 172, 178 190, 328 134"
+              stroke="#142D0B"
+              strokeOpacity="0.09"
+              strokeWidth="1"
+            />
+            <path
+              d="M -20 436 C 92 396, 210 422, 328 356"
+              stroke="#142D0B"
+              strokeOpacity="0.075"
+              strokeWidth="1"
+            />
+            <circle
+              cx="250"
+              cy="176"
+              r="86"
+              stroke="#24500B"
+              strokeOpacity="0.065"
+              strokeWidth="1"
+            />
+          </svg>
+        </>
+      )}
 
       {/* Center: Ultra-clean Frosted Matte-Glass Editorial Surface */}
       <div className="relative z-10 my-auto py-4">
         <div
           data-phone-matte-glass
-          className="relative overflow-hidden rounded-[24px] border border-[#071607]/[0.085] bg-[#FFFFFF]/[0.66] px-5 py-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_18px_36px_-26px_rgba(7,22,7,0.16)] backdrop-blur-[10px] @min-[280px]:rounded-[28px] @min-[280px]:px-6 @min-[280px]:py-8 @min-[320px]:px-7 @min-[320px]:py-9"
+          className="relative overflow-hidden rounded-[24px] border border-[#071607]/[0.085] bg-[#FFFFFF]/[0.66] px-5 py-6 shadow-[inset_0_1px_0_rgba(255,255,255,0.88),0_18px_36px_-26px_rgba(7,22,7,0.16)] backdrop-blur-[10px] @min-[280px]:rounded-[28px] @min-[280px]:px-6 @min-[280px]:py-8 @min-[320px]:px-7 @min-[320px]:py-9 @min-[360px]:rounded-[30px] @min-[360px]:px-8 @min-[360px]:py-10"
         >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
@@ -309,9 +338,9 @@ export function PortfolioShowcaseGrid({
               }}
             >
               {/* Prominent editorial heading */}
-              <h3 className="font-display text-[1.72rem] font-semibold leading-[1.02] tracking-[-0.036em] text-[#071607] @min-[280px]:text-[2.05rem] @min-[320px]:text-[2.32rem]">
+              <h3 className="font-display text-[1.72rem] font-semibold leading-[1.02] tracking-[-0.036em] text-[#071607] @min-[280px]:text-[2.05rem] @min-[320px]:text-[2.32rem] @min-[360px]:text-[2.58rem]">
                 <span className="block">{activeCategory.titleLead}</span>
-                <span className="mt-0.5 block font-serif text-[1.82rem] font-medium italic leading-[1.06] tracking-[-0.015em] text-[#142D0B] @min-[280px]:text-[2.18rem] @min-[320px]:text-[2.46rem]">
+                <span className="mt-0.5 block font-serif text-[1.82rem] font-medium italic leading-[1.06] tracking-[-0.015em] text-[#142D0B] @min-[280px]:text-[2.18rem] @min-[320px]:text-[2.46rem] @min-[360px]:text-[2.72rem]">
                   {activeCategory.titleAccent}
                 </span>
               </h3>
@@ -319,11 +348,11 @@ export function PortfolioShowcaseGrid({
               {/* Subtle horizontal divider */}
               <div
                 aria-hidden="true"
-                className="my-4 h-px w-full bg-[#071607]/[0.12] @min-[280px]:my-5"
+                className="my-4 h-px w-full bg-[#071607]/[0.12] @min-[280px]:my-5 @min-[360px]:my-6"
               />
 
               {/* Single concise supporting sentence */}
-              <p className="min-h-[42px] font-sans text-[0.82rem] leading-[1.52] text-[#071607]/68 @min-[280px]:min-h-[48px] @min-[280px]:text-[0.92rem] @min-[320px]:min-h-[52px] @min-[320px]:text-[0.98rem]">
+              <p className="min-h-[42px] font-sans text-[0.82rem] leading-[1.52] text-[#071607]/68 @min-[280px]:min-h-[48px] @min-[280px]:text-[0.92rem] @min-[320px]:min-h-[52px] @min-[320px]:text-[0.98rem] @min-[360px]:min-h-[56px] @min-[360px]:text-[1.04rem]">
                 {activeCategory.description}
               </p>
             </motion.div>
@@ -334,9 +363,9 @@ export function PortfolioShowcaseGrid({
       {/* Bottom: Minimal category switcher synchronized with the gallery */}
       <nav
         aria-label="Filter work by category"
-        className="relative z-10 border-t border-[#071607]/[0.08] pt-3 @min-[280px]:pt-3.5"
+        className="relative z-10 border-t border-[#071607]/[0.08] pt-3 @min-[280px]:pt-3.5 @min-[360px]:pt-4"
       >
-        <ul className="flex flex-col gap-1">
+        <ul className="flex flex-col gap-1 @min-[360px]:gap-1.5">
           {categories.map((cat, idx) => {
             const isActive = idx === safeIndex;
             return (
@@ -345,14 +374,14 @@ export function PortfolioShowcaseGrid({
                   type="button"
                   onClick={() => handleSelectCategory(idx)}
                   aria-current={isActive ? "true" : undefined}
-                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-full px-3.5 py-[6px] text-left outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[#071607]/30 @min-[280px]:px-4 @min-[280px]:py-[8px] ${
+                  className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-full px-3.5 py-[6px] text-left outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-[#071607]/30 @min-[280px]:px-4 @min-[280px]:py-[8px] @min-[360px]:px-4.5 @min-[360px]:py-[9px] ${
                     isActive
                       ? "bg-[#FFFFFF]/86 text-[#071607] shadow-[0_1px_2px_rgba(7,22,7,0.06)] ring-1 ring-[#071607]/[0.09]"
                       : "text-[#071607]/52 hover:bg-[#071607]/[0.035] hover:text-[#071607]"
                   }`}
                 >
                   <span
-                    className={`truncate font-display text-[0.76rem] tracking-[-0.015em] @min-[280px]:text-[0.84rem] @min-[320px]:text-[0.88rem] ${
+                    className={`truncate font-display text-[0.76rem] tracking-[-0.015em] @min-[280px]:text-[0.84rem] @min-[320px]:text-[0.88rem] @min-[360px]:text-[0.93rem] ${
                       isActive ? "font-medium" : "font-normal"
                     }`}
                   >
@@ -361,7 +390,7 @@ export function PortfolioShowcaseGrid({
 
                   <span
                     aria-hidden="true"
-                    className={`size-1.5 shrink-0 rounded-full transition-colors duration-200 ${
+                    className={`size-1.5 shrink-0 rounded-full transition-colors duration-200 @min-[360px]:size-2 ${
                       isActive
                         ? "bg-[#B7FF00] ring-1 ring-[#071607]/25"
                         : "bg-[#071607]/15"
@@ -382,7 +411,7 @@ export function PortfolioShowcaseGrid({
       className={`shrink-0 text-center ${
         compact
           ? "px-2 pb-6 pt-1 sm:pb-7"
-          : "px-4 pb-2.5 pt-4 lg:pb-3 lg:pt-5"
+          : "px-2 pb-4 pt-5 lg:pb-5 lg:pt-6"
       }`}
     >
       <h2
@@ -390,7 +419,7 @@ export function PortfolioShowcaseGrid({
         className={`font-display font-semibold leading-[1.03] tracking-[-0.038em] text-[#F7F9F4] ${
           compact
             ? "text-[2.15rem] sm:text-[2.45rem]"
-            : "text-[2.05rem] lg:text-[2.35rem] xl:text-[2.6rem]"
+            : "text-[2.05rem] lg:text-[2.35rem] xl:text-[2.65rem]"
         }`}
       >
         Selected Work
@@ -411,59 +440,58 @@ export function PortfolioShowcaseGrid({
     <MotionConfig reducedMotion="user">
       <div ref={rootRef}>
         {mode === "desktop" && (
-          <div
-            ref={pinStageRef}
-            data-work-pin-stage="desktop"
+          <div>
+            <div
+              ref={pinStageRef}
+              data-work-pin-stage="desktop"
             className={`mx-auto flex w-full max-w-[1460px] items-center justify-center px-6 lg:px-10 xl:px-14 ${
               still
                 ? "py-6"
                 : "h-screen py-4 supports-[height:100svh]:h-[100svh]"
             }`}
           >
-            {/* ONE solid deep forest-green matte panel housing heading, subtitle, prominent iPhone & gallery */}
+            {/* ONE solid deep forest-green matte panel: full-height flagship iPhone on the left, header + 3-column gallery on the right */}
             <div
               data-work-panel
-              className={`relative flex w-full flex-col overflow-hidden rounded-[38px] border border-[#142D0B]/85 bg-[#071607] px-8 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_32px_72px_-36px_rgba(3,9,3,0.42),0_12px_28px_-16px_rgba(3,9,3,0.2)] lg:rounded-[46px] lg:px-12 xl:px-14 ${
-                still ? "pb-12" : "h-full max-h-[880px]"
+              className={`relative flex w-full overflow-hidden rounded-[38px] border border-[#142D0B]/85 bg-[#071607] px-7 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_32px_72px_-36px_rgba(3,9,3,0.42),0_12px_28px_-16px_rgba(3,9,3,0.2)] lg:gap-11 lg:rounded-[46px] lg:px-10 xl:gap-14 xl:px-12 ${
+                still
+                  ? "items-start pb-12 pt-6"
+                  : "h-full max-h-[880px] items-stretch"
               }`}
             >
-              {renderPanelHeader(false)}
-
-              <div
-                className={`flex min-h-0 flex-1 lg:gap-12 xl:gap-16 ${
-                  still ? "items-start" : "items-center"
+              {/* LEFT SIDE — Full-panel-height flagship Motion Brew PixelPhoneFrame (404x818px @ 1440x900, 318x644px @ 1280x720, zero clipping) */}
+              <aside
+                data-work-sticky
+                aria-label="Portfolio categories"
+                className={`flex shrink-0 items-center justify-center ${
+                  still
+                    ? "sticky top-[5svh] self-start py-2"
+                    : "h-full py-5 xl:py-6"
                 }`}
               >
-                {/* LEFT SIDE — Prominent, unclipped Motion Brew PixelPhoneFrame (+32% visual area, exact 365:740 aspect ratio) */}
-                <aside
-                  data-work-sticky
-                  aria-label="Portfolio categories"
-                  className={`flex shrink-0 items-center justify-center lg:pl-2 xl:pl-3 ${
+                <PixelPhoneFrame
+                  showHomeIndicator
+                  chassisTone="dark-surface"
+                  className={
                     still
-                      ? "sticky top-[8svh] self-start py-4"
-                      : "h-full pb-4 pt-1 xl:pb-5 xl:pt-1"
-                  }`}
+                      ? "h-[816px] w-[402px] shrink-0"
+                      : "[--phone-h:min(826px,calc(100svh-80px))] h-[var(--phone-h)] w-[calc(var(--phone-h)*365/740)] shrink-0"
+                  }
+                  screenClassName="bg-[#F4F5F0]"
                 >
-                  <PixelPhoneFrame
-                    showHomeIndicator
-                    chassisTone="dark-surface"
-                    className={
-                      still
-                        ? "h-[740px] w-[365px] shrink-0"
-                        : "[--phone-h:min(744px,calc(100svh-160px))] h-[var(--phone-h)] w-[calc(var(--phone-h)*365/740)] shrink-0"
-                    }
-                    screenClassName="bg-[#F4F5F0]"
-                  >
-                    {renderPhoneScreen()}
-                  </PixelPhoneFrame>
-                </aside>
+                  {renderPhoneScreen()}
+                </PixelPhoneFrame>
+              </aside>
 
-                {/* RIGHT SIDE — Rebalanced 3-Column Natural-Color Portfolio Gallery in its own clear lane */}
+              {/* RIGHT SIDE — Centered Selected Work Header + Spacious 3-Column Natural-Color Portfolio Gallery */}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                {renderPanelHeader(false)}
+
                 <div
                   ref={galleryViewportRef}
                   data-work-gallery="desktop"
-                  className={`relative min-w-0 flex-1 ${
-                    still ? "" : "h-full overflow-hidden"
+                  className={`relative min-h-0 min-w-0 flex-1 ${
+                    still ? "" : "overflow-hidden"
                   }`}
                 >
                   {!still && (
@@ -495,62 +523,62 @@ export function PortfolioShowcaseGrid({
               </div>
             </div>
           </div>
+          </div>
         )}
 
         {mode === "tablet" && (
-          <div
-            ref={pinStageRef}
-            data-work-pin-stage="tablet"
+          <div>
+            <div
+              ref={pinStageRef}
+              data-work-pin-stage="tablet"
             className={`mx-auto flex w-full max-w-[1024px] items-center justify-center px-6 ${
               still
                 ? "py-5"
                 : "h-screen py-5 supports-[height:100svh]:h-[100svh]"
             }`}
           >
-            {/* ONE solid deep forest-green matte panel for tablet */}
+            {/* ONE solid deep forest-green matte panel for tablet: full-height prominent iPhone + header/gallery column */}
             <div
               data-work-panel
-              className={`relative flex w-full flex-col overflow-hidden rounded-[36px] border border-[#142D0B]/85 bg-[#071607] px-6 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_28px_64px_-32px_rgba(3,9,3,0.4)] ${
-                still ? "pb-9" : "h-full max-h-[840px]"
+              className={`relative flex w-full gap-7 overflow-hidden rounded-[36px] border border-[#142D0B]/85 bg-[#071607] px-6 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_28px_64px_-32px_rgba(3,9,3,0.4)] ${
+                still
+                  ? "items-start pb-9 pt-5"
+                  : "h-full max-h-[840px] items-stretch"
               }`}
             >
-              {renderPanelHeader(false)}
-
-              <div
-                className={`flex min-h-0 flex-1 gap-8 ${
-                  still ? "items-start" : "items-center"
+              {/* LEFT SIDE — Full-height Tablet iPhone Mockup with authentic 365:740 aspect ratio */}
+              <aside
+                data-work-sticky
+                aria-label="Portfolio categories"
+                className={`flex shrink-0 items-center justify-center ${
+                  still
+                    ? "sticky top-[8svh] self-start py-2"
+                    : "h-full py-5"
                 }`}
               >
-                {/* LEFT SIDE — Prominent Tablet iPhone Mockup with authentic 365:740 aspect ratio */}
-                <aside
-                  data-work-sticky
-                  aria-label="Portfolio categories"
-                  className={`flex shrink-0 items-center justify-center pl-1 ${
+                <PixelPhoneFrame
+                  showHomeIndicator
+                  chassisTone="dark-surface"
+                  className={
                     still
-                      ? "sticky top-[10svh] self-start py-2"
-                      : "h-full pb-4 pt-1"
-                  }`}
+                      ? "h-[704px] w-[347px] shrink-0"
+                      : "[--phone-h:min(704px,calc(100svh-112px))] h-[var(--phone-h)] w-[calc(var(--phone-h)*365/740)] shrink-0"
+                  }
+                  screenClassName="bg-[#F4F5F0]"
                 >
-                  <PixelPhoneFrame
-                    showHomeIndicator
-                    chassisTone="dark-surface"
-                    className={
-                      still
-                        ? "h-[656px] w-[324px] shrink-0"
-                        : "[--phone-h:min(656px,calc(100svh-180px))] h-[var(--phone-h)] w-[calc(var(--phone-h)*365/740)] shrink-0"
-                    }
-                    screenClassName="bg-[#F4F5F0]"
-                  >
-                    {renderPhoneScreen()}
-                  </PixelPhoneFrame>
-                </aside>
+                  {renderPhoneScreen()}
+                </PixelPhoneFrame>
+              </aside>
 
-                {/* RIGHT SIDE — Balanced 2-Column Asymmetric Media Gallery */}
+              {/* RIGHT SIDE — Header + 2-Column Asymmetric Media Gallery */}
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                {renderPanelHeader(false)}
+
                 <div
                   ref={galleryViewportRef}
                   data-work-gallery="tablet"
-                  className={`relative min-w-0 flex-1 ${
-                    still ? "" : "h-full overflow-hidden"
+                  className={`relative min-h-0 min-w-0 flex-1 ${
+                    still ? "" : "overflow-hidden"
                   }`}
                 >
                   {!still && (
@@ -582,23 +610,24 @@ export function PortfolioShowcaseGrid({
               </div>
             </div>
           </div>
+          </div>
         )}
 
         {mode === "mobile" && (
-          <div className="mx-auto max-w-[480px] px-4 sm:px-6">
+          <div className="mx-auto max-w-[480px] px-3.5 sm:px-6">
             {/* ONE solid deep forest-green matte panel in natural vertical flow */}
             <div
               data-work-panel
-              className="rounded-[32px] border border-[#142D0B]/85 bg-[#071607] px-4 pb-8 pt-7 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_26px_56px_-30px_rgba(3,9,3,0.42)] sm:rounded-[36px] sm:px-6 sm:pb-9 sm:pt-8"
+              className="rounded-[32px] border border-[#142D0B]/85 bg-[#071607] px-3.5 pb-8 pt-7 shadow-[inset_0_1px_0_rgb(255_255_255/0.06),0_26px_56px_-30px_rgba(3,9,3,0.42)] sm:rounded-[36px] sm:px-6 sm:pb-9 sm:pt-8"
             >
               {renderPanelHeader(true)}
 
-              {/* TOP — Prominent Centered Motion Brew iPhone Mockup with preserved 365:740 aspect ratio */}
-              <div className="flex justify-center px-1">
+              {/* TOP — Larger Centered Motion Brew iPhone Mockup with preserved 365:740 aspect ratio */}
+              <div className="flex justify-center px-0.5">
                 <PixelPhoneFrame
                   showHomeIndicator
                   chassisTone="dark-surface"
-                  className="aspect-[365/740] w-full max-w-[336px]"
+                  className="aspect-[365/740] w-full max-w-[344px]"
                   screenClassName="bg-[#F4F5F0]"
                 >
                   {renderPhoneScreen()}

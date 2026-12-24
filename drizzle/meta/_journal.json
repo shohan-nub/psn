@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "mysql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "5",
+      "when": 1798112249557,
+      "tag": "0000_living_toro",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "5",
+      "when": 1798114340345,
+      "tag": "0001_violet_kitty_pryde",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "5",
+      "when": 1798129916238,
+      "tag": "0002_loose_dagger",
+      "breakpoints": true
+    }
+  ]
+}

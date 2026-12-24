@@ -1,3 +1,5 @@
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
+
 export type PortfolioMediaType = "image" | "video";
 
 export type PortfolioCategoryId =
@@ -39,6 +41,8 @@ export interface PortfolioItem {
   image: string;
   /** Optional playable reel URL when mediaType === "video" */
   video?: string;
+  /** Optional CMS-assigned image or video overriding this individual gallery card. */
+  cmsMedia?: ResolvedSlotMedia | null;
   mediaType: PortfolioMediaType;
   displayOrder: number;
   featured: boolean;

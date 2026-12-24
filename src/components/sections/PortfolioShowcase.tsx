@@ -2,7 +2,12 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
-import type { PortfolioCategory, PortfolioItem } from "@/data/portfolio";
+import type {
+  PortfolioCategory,
+  PortfolioCategoryId,
+  PortfolioItem,
+} from "@/data/portfolio";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { useNearViewport } from "@/lib/motion";
 
 function PortfolioGridPlaceholder() {
@@ -25,9 +30,10 @@ const PortfolioShowcaseGrid = dynamic(
 );
 
 interface PortfolioShowcaseProps {
-  /** Optional props for future Server Component / Admin Panel API injection. */
+  /** Optional props for Server Component / Admin Panel CMS injection. */
   items?: readonly PortfolioItem[];
   categories?: readonly PortfolioCategory[];
+  categoryMedia?: Partial<Record<PortfolioCategoryId, ResolvedSlotMedia | null>>;
 }
 
 /**
@@ -39,6 +45,7 @@ interface PortfolioShowcaseProps {
 export function PortfolioShowcase({
   items,
   categories,
+  categoryMedia,
 }: PortfolioShowcaseProps) {
   const sectionRef = React.useRef<HTMLElement>(null);
   const nearViewport = useNearViewport(sectionRef, "650px 0px");
@@ -51,7 +58,11 @@ export function PortfolioShowcase({
       className="relative w-full overflow-x-clip bg-[#F4F5F0] pb-24 pt-16 text-[#030903] sm:pb-28 sm:pt-20 lg:pb-32 lg:pt-24"
     >
       {nearViewport ? (
-        <PortfolioShowcaseGrid items={items} categories={categories} />
+        <PortfolioShowcaseGrid
+          items={items}
+          categories={categories}
+          categoryMedia={categoryMedia}
+        />
       ) : (
         <PortfolioGridPlaceholder />
       )}

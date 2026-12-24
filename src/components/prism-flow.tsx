@@ -1,74 +1,59 @@
 "use client";
 
 /**
- * PrismFlow, from https://motion-brew.com/components/prism-flow
+ * PrismFlow, adapted from https://motion-brew.com/components/prism-flow
+ * MIT License, Copyright (c) 2026 Md Eftakher.
  *
- * One self contained file: the component and the cn()
- * helper. Needs React 18 or 19 and Tailwind CSS v4.
- *
- * MIT License, Copyright (c) 2026 Md Eftakher. Free for personal and
- * commercial use: copy it, change it, ship it.
+ * Upgraded with an optional consolidated Pass 2 (`enableHeroRing`) that renders
+ * the interactive 3D Liquid Glass Ring sculpture directly inside the SAME WebGL
+ * context and SAME `requestAnimationFrame` loop — eliminating duplicate WebGL
+ * context creation, duplicate GPU queues, and synchronous mount forced reflows.
  */
 
 import * as React from "react";
 import { type ClassValue, clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
-import { PRISM_COVER_EVENT, useHydratedReducedMotion } from "@/lib/motion";
-import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
+import {
+  PRISM_COVER_EVENT,
+  scheduleIdleTask,
+  useHydratedReducedMotion,
+} from "@/lib/motion";
+import {
+  isFastScrolling,
+  subscribeFastScroll,
+  subscribeScrollTick,
+} from "@/lib/webgl";
+import {
+  getRingUniformLocations,
+  RING_FRAGMENT_SHADER,
+  RING_VERTEX_SHADER,
+  uploadRingFrameUniforms,
+  type RingUniformLocations,
+} from "@/components/hero/liquidGlassRingShader";
 
-// cn(): merges Tailwind classes, later ones win.
-/** Merge Tailwind classes, letting later classes win conflicts. */
 function cn(...inputs: ClassValue[]): string {
   return twMerge(clsx(inputs));
 }
 
-// PrismFlow
-
-/**
- * PrismFlow
- *
- * Trigger: hover (plus a timeline). A dark background crossed by a soft band
- * of light that bends and drifts like a ribbon caught in slow air. Its edges
- * split into colour the way light does through a prism: a bright near white
- * core fades out through your four colours on either side, under a wide glow.
- * A fainter echo band trails behind it. The ribbon leans toward the pointer
- * and settles back when it leaves. Fine film grain keeps the gradients smooth.
- * Anything you place inside sits on top. It pauses off screen and in a hidden
- * tab, and reduced motion holds one still frame.
- *
- * Engine: a WebGL fragment shader (a domain warped curve, a spectral spread of
- * gaussian bands and a filmic tone curve) on requestAnimationFrame.
- */
-
 export interface PrismFlowProps {
-  /** Four colours from one edge of the band to the other; the core between them is near white. Default an ember ramp. */
   colors?: [string, string, string, string];
-  /** The background the light sits on. Default `"#050507"`. */
   background?: string;
-  /** Drift speed, 0 (still) to 5. Default `2.7`. */
   speed?: number;
-  /** Width of the band, 0.2 to 5. Default `2.75`. */
   width?: number;
-  /** How far the colours fan out from the core, 0 to 4. Default `1.45`. */
   spread?: number;
-  /** How much the band curls and folds, 0 to 2.5. Default `1`. */
   warp?: number;
-  /** Overall brightness, 0.2 to 4. Default `2.25`. */
   intensity?: number;
-  /** Film grain, 0 to 2.5. Default `1.75`. */
   grain?: number;
-  /** Show the fainter echo band. Default `true`. */
   echo?: boolean;
-  /** The light leans toward the pointer. Default `true`. */
   interactive?: boolean;
-  /** Externally pause WebGL rendering (e.g. while fully occluded by an opaque light section). Default `false`. */
   paused?: boolean;
-  /** Subscribe directly to `PRISM_COVER_EVENT` to pause/resume WebGL with zero React re-renders. */
   listenCoverEvent?: boolean;
-  /** Optional ancestor selector to observe for off-screen pausing when mounted inside a `position: fixed` backdrop. */
   observeZoneSelector?: string;
-  /** Hold the current WebGL frame during very fast scroll flicks, resuming seamlessly without phase reset. */
   stabilizeOnFastScroll?: boolean;
+  /** Render Hero 3D LiquidGlassRing inside the same shared WebGL context & rAF loop. */
+  enableHeroRing?: boolean;
+  heroRingSpeed?: number;
+  heroRingInteractiveStrength?: number;
   children?: React.ReactNode;
   className?: string;
 }
@@ -85,10 +70,9 @@ const VERTEX = `attribute vec2 p;void main(){gl_Position=vec4(p,0.,1.);}`;
 const FRAGMENT = `precision mediump float;
 uniform vec2 r;uniform float t;uniform float now;uniform vec3 c0;uniform vec3 c1;uniform vec3 c2;uniform vec3 c3;uniform vec3 bg;
 uniform float uw;uniform float us;uniform float uwarp;uniform float ui;uniform float ug;uniform float uecho;uniform vec3 m;
+uniform float uCalm;uniform float uScrollY;
 float hash(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
-// Four colours across the band, edge to edge.
 vec3 pal(float k){k=clamp(k,0.,1.)*3.;return k<1.?mix(c0,c1,k):k<2.?mix(c1,c2,k-1.):mix(c2,c3,k-2.);}
-// The centre line of a band, and the light around it.
 vec3 band(vec2 p,float seed,float amp,float tilt,float lift){
   vec2 q=p;
   q+=uwarp*.35*vec2(sin(p.y*1.1+t*.23+seed),sin(p.x*.9-t*.19+seed*1.7));
@@ -103,7 +87,6 @@ vec3 band(vec2 p,float seed,float amp,float tilt,float lift){
   float d=(q.y-y)*inversesqrt(1.+slope*slope);
   float w=.052*uw;
   vec3 col=vec3(0.);
-  // 5-band spectral fan keeps smooth prism light with ~28% fewer exp() ops.
   float spreadStep=.2*us*(.6+.4*uw);
   for(int i=0;i<5;i++){
     float k=float(i)*.25;
@@ -129,6 +112,15 @@ void main(){
   if(ug>.001)o+=(hash(gl_FragCoord.xy+fract(now*7.3)*vec2(91.,37.))-.5)*.06*ug;
   float v=smoothstep(1.6,.35,length(vec2((uv.x-.5)*a,uv.y-.5)));
   o=mix(bg,o,.55+.45*v);
+  // Subtle dark readability calm behind Hero navbar & hollow ring core (layers cleanly beneath Pass 2 Ring)
+  if(uCalm>.001){
+    float heroY=1.0-((gl_FragCoord.y-uScrollY)/max(r.y,1.0));
+    float topCalm=smoothstep(0.24,0.0,heroY)*0.78;
+    vec2 centerDelta=vec2((uv.x-0.5)/0.36,(heroY-0.53)/0.40);
+    float centerCalm=smoothstep(1.0,0.0,length(centerDelta))*0.68;
+    float calmMask=clamp(max(topCalm,centerCalm),0.0,0.85)*uCalm;
+    o=mix(o,bg,calmMask);
+  }
   gl_FragColor=vec4(o,1.);
 }`;
 
@@ -155,6 +147,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       listenCoverEvent = false,
       observeZoneSelector,
       stabilizeOnFastScroll = false,
+      enableHeroRing = false,
+      heroRingSpeed = 0.3,
+      heroRingInteractiveStrength = 0.44,
       children,
       className,
     },
@@ -184,6 +179,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       echo,
       speed,
       interactive,
+      enableHeroRing,
+      heroRingSpeed,
+      heroRingInteractiveStrength,
       palette: paletteCache,
     });
     params.current = {
@@ -195,13 +193,16 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       echo,
       speed,
       interactive,
+      enableHeroRing,
+      heroRingSpeed,
+      heroRingInteractiveStrength,
       palette: paletteCache,
     };
     const paletteDirty = React.useRef(true);
     React.useEffect(() => {
       paletteDirty.current = true;
     }, [paletteCache, width, spread, warp, intensity, grain, echo]);
-    // Pointer in shader space; `on` eases the pull in and out.
+
     const pointer = React.useRef({
       x: 0,
       y: 0,
@@ -223,8 +224,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
     const stopRef = React.useRef<(() => void) | null>(null);
 
     const syncPauseState = React.useCallback(() => {
-      const nextPaused =
-        paused || coveredRef.current || fastScrollRef.current;
+      const nextPaused = paused || coveredRef.current || fastScrollRef.current;
       pausedRef.current = nextPaused;
       if (nextPaused || stillRef.current || !visibleRef.current) {
         stopRef.current?.();
@@ -233,7 +233,6 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       }
     }, [paused]);
 
-    // Ref-based IntersectionObserver avoids React re-renders during rapid scroll.
     React.useEffect(() => {
       const node = root.current;
       if (!node || typeof IntersectionObserver === "undefined") return;
@@ -256,7 +255,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
     React.useEffect(() => {
       if (!listenCoverEvent) return;
       const onCover = (e: Event) => {
-        const next = Boolean((e as CustomEvent<{ covered?: boolean }>).detail?.covered);
+        const next = Boolean(
+          (e as CustomEvent<{ covered?: boolean }>).detail?.covered,
+        );
         if (coveredRef.current === next) return;
         coveredRef.current = next;
         syncPauseState();
@@ -268,7 +269,6 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       };
     }, [listenCoverEvent, syncPauseState]);
 
-    // Subscribe to the single shared fast-scroll tracker (zero duplicate scroll listeners).
     React.useEffect(() => {
       if (!stabilizeOnFastScroll) return;
       fastScrollRef.current = isFastScrolling();
@@ -283,33 +283,150 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       };
     }, [stabilizeOnFastScroll, syncPauseState]);
 
-    // Initialize WebGL asynchronously off the synchronous hydration commit flush,
-    // using KHR_parallel_shader_compile so shader compilation never stalls TBT.
+    // Single shared WebGL context & single rAF loop for PrismFlow (+ optional Hero LiquidGlassRing)
     React.useEffect(() => {
       const el = canvas.current;
       if (!el) return;
 
       let disposed = false;
-      let bootRaf = 0;
+      let cancelPrismIdle: (() => void) | null = null;
+      let cancelRingIdle: (() => void) | null = null;
       let pollRaf = 0;
+      let ringPollRaf = 0;
       let raf = 0;
       let gl: WebGLRenderingContext | null = null;
       let prog: WebGLProgram | null = null;
+      let ringProg: WebGLProgram | null = null;
+      let ringLoc: RingUniformLocations | null = null;
+      let ringReady = false;
       let buf: WebGLBuffer | null = null;
       let ro: ResizeObserver | null = null;
       let onVisibility: (() => void) | null = null;
+      let unsubRingScroll: (() => void) | null = null;
+
+      // Latest CSS dimensions delivered asynchronously by ResizeObserver (zero forced reflows)
+      let roW = typeof window !== "undefined" ? window.innerWidth : 1440;
+      let roH = typeof window !== "undefined" ? window.innerHeight : 900;
+      let activeDpr = 1;
+      let scrollYCached = typeof window !== "undefined" ? window.scrollY : 0;
+
+      // Shared Hero Ring interactive state (only active when enableHeroRing === true)
+      let ringElapsed = 0;
+      let ringOpacity = 0;
+      const ringPtrTarget = { x: 0, y: 0 };
+      const ringPtrCurr = { x: 0, y: 0 };
+      const ringLocalTarget = { x: 0, y: 0 };
+      const ringLocalCurr = { x: 0, y: 0 };
+      const ringVelCurr = { x: 0, y: 0 };
+      let ringInteractTarget = 0;
+      let ringInteractCurr = 0;
+      let pendingClientX = 0;
+      let pendingClientY = 0;
+      let hasPendingRingPtr = false;
+
+      const queueRingPointer = (clientX: number, clientY: number) => {
+        const strength = params.current.heroRingInteractiveStrength;
+        if (
+          !params.current.enableHeroRing ||
+          stillRef.current ||
+          strength <= 0 ||
+          scrollYCached > roH * 1.1
+        ) {
+          return;
+        }
+        pendingClientX = clientX;
+        pendingClientY = clientY;
+        hasPendingRingPtr = true;
+      };
+
+      const releaseRingPointer = () => {
+        hasPendingRingPtr = false;
+        ringPtrTarget.x = 0;
+        ringPtrTarget.y = 0;
+        ringLocalTarget.x = 0;
+        ringLocalTarget.y = 0;
+        ringInteractTarget = 0;
+      };
+
+      const applyPendingRingPointer = () => {
+        if (!hasPendingRingPtr) return;
+        hasPendingRingPtr = false;
+        const strength = params.current.heroRingInteractiveStrength;
+        if (roW <= 0 || roH <= 0 || strength <= 0) return;
+
+        const relX = pendingClientX / roW;
+        const relY = (pendingClientY + scrollYCached) / roH;
+        ringPtrTarget.x = Math.max(-0.5, Math.min(0.5, relX - 0.5)) * strength;
+        ringPtrTarget.y = Math.max(-0.5, Math.min(0.5, 0.5 - relY)) * strength;
+
+        const aspect = roW / roH;
+        const centerY = aspect < 0.85 ? 0.474 : 0.468;
+        const ringBasis =
+          aspect >= 1.0
+            ? Math.min(roH * 0.83, roW * 0.66)
+            : Math.min(roH * 0.72, roW * 0.9);
+        const halfBasis = Math.max(ringBasis * 0.5, 1);
+        const glY = roH - pendingClientY;
+        const centerYPx = centerY * roH + scrollYCached;
+        ringLocalTarget.x = Math.max(
+          -1.6,
+          Math.min(1.6, (pendingClientX - 0.5 * roW) / halfBasis),
+        );
+        ringLocalTarget.y = Math.max(
+          -1.6,
+          Math.min(1.6, (glY - centerYPx) / halfBasis),
+        );
+        ringInteractTarget = Math.min(1, strength);
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        if (e.pointerType === "touch") return;
+        queueRingPointer(e.clientX, e.clientY);
+      };
+      const onTouchStart = (e: TouchEvent) => {
+        const t = e.touches[0];
+        if (t) queueRingPointer(t.clientX, t.clientY);
+      };
+      const onTouchMove = (e: TouchEvent) => {
+        const t = e.touches[0];
+        if (t) queueRingPointer(t.clientX, t.clientY);
+      };
+      const onTouchEnd = () => releaseRingPointer();
+      const onPointerLeave = () => releaseRingPointer();
 
       const applyCssFallback = () => {
+        el.style.opacity = "1";
         el.style.background = `radial-gradient(60% 30% at 40% 55%, #fff8, transparent 60%), linear-gradient(160deg, transparent 30%, ${colors[0]} 42%, ${colors[1]} 48%, ${colors[2]} 54%, ${colors[3]} 60%, transparent 72%), ${background}`;
       };
 
-      // Defer WebGL context & shader compilation to the next animation frame so
-      // React hydration completes and hero content paints without main-thread stall.
-      bootRaf = requestAnimationFrame(() => {
-        bootRaf = 0;
-        if (disposed) return;
+      ro = new ResizeObserver((entries) => {
+        const cr = entries[0]?.contentRect;
+        if (cr && cr.width > 0 && cr.height > 0) {
+          roW = cr.width;
+          roH = cr.height;
+        }
+      });
+      ro.observe(el);
 
+      if (params.current.enableHeroRing) {
+        unsubRingScroll = subscribeScrollTick(() => {
+          scrollYCached = window.scrollY;
+        });
+        window.addEventListener("pointermove", onPointerMove, { passive: true });
+        document.addEventListener("pointerleave", onPointerLeave);
+        window.addEventListener("blur", onPointerLeave);
+        window.addEventListener("touchstart", onTouchStart, { passive: true });
+        window.addEventListener("touchmove", onTouchMove, { passive: true });
+        window.addEventListener("touchend", onTouchEnd, { passive: true });
+        window.addEventListener("touchcancel", onTouchEnd, { passive: true });
+      }
+
+      // Initialize the single WebGL context on an idle slice after first paint
+      // so FCP, LCP, and React hydration complete with zero main-thread stall.
+      const bootWebGL = () => {
+        if (disposed) return;
         gl = el.getContext("webgl", {
+          alpha: false,
           antialias: false,
           premultipliedAlpha: false,
           depth: false,
@@ -321,10 +438,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           return;
         }
         const ctx = gl;
-
-        const parallelExt = ctx.getExtension("KHR_parallel_shader_compile") as
-          | { COMPLETION_STATUS_KHR: number }
-          | null;
+        const parallelExt = ctx.getExtension("KHR_parallel_shader_compile") as {
+          COMPLETION_STATUS_KHR: number;
+        } | null;
 
         const compile = (type: number, src: string) => {
           const s = ctx.createShader(type);
@@ -333,6 +449,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           ctx.compileShader(s);
           return s;
         };
+
         const vs = compile(ctx.VERTEX_SHADER, VERTEX);
         const fs = compile(ctx.FRAGMENT_SHADER, FRAGMENT);
         prog = ctx.createProgram();
@@ -351,14 +468,13 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
         ctx.deleteShader(vs);
         ctx.deleteShader(fs);
 
-        const finishInit = () => {
+        const finishPrismInit = () => {
           if (disposed || ctx.isContextLost()) return;
           if (!ctx.getProgramParameter(program, ctx.LINK_STATUS)) {
             applyCssFallback();
             return;
           }
 
-          ctx.useProgram(program);
           buf = ctx.createBuffer();
           ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
           ctx.bufferData(
@@ -366,9 +482,10 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
             ctx.STATIC_DRAW,
           );
-          const loc = ctx.getAttribLocation(program, "p");
-          ctx.enableVertexAttribArray(loc);
-          ctx.vertexAttribPointer(loc, 2, ctx.FLOAT, false, 0, 0);
+          const prismPosLoc = ctx.getAttribLocation(program, "p");
+          ctx.enableVertexAttribArray(prismPosLoc);
+          ctx.vertexAttribPointer(prismPosLoc, 2, ctx.FLOAT, false, 0, 0);
+
           const U = Object.fromEntries(
             [
               "r",
@@ -386,6 +503,8 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
               "ug",
               "uecho",
               "m",
+              "uCalm",
+              "uScrollY",
             ].map((n) => [n, ctx.getUniformLocation(program, n)]),
           ) as Record<string, WebGLUniformLocation | null>;
 
@@ -397,28 +516,36 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           const lowCores =
             typeof navigator !== "undefined" &&
             (navigator.hardwareConcurrency || 8) <= 4;
-          const syncSize = (wCss?: number, hCss?: number, force = false) => {
-            const rw = wCss ?? el.clientWidth;
-            const rh = hCss ?? el.clientHeight;
-            if (rw <= 0 || rh <= 0) return;
-            // Ignore small height-only viewport chrome shifts (e.g. mobile URL bar)
-            // so the background never visibly rescales or flashes mid-scroll.
+
+          const syncSize = (wCss: number, hCss: number, force = false) => {
+            if (wCss <= 0 || hCss <= 0) return;
             if (
               !force &&
               lastCssW > 0 &&
-              Math.abs(rw - lastCssW) < 1 &&
-              Math.abs(rh - lastCssH) < 90
+              Math.abs(wCss - lastCssW) < 1 &&
+              Math.abs(hCss - lastCssH) < 90
             ) {
               return;
             }
-            lastCssW = rw;
-            lastCssH = rh;
-            const isNarrow = rw < 768;
-            const cap = isNarrow ? 0.55 : lowCores ? 0.65 : 0.78;
-            drawInterval = isNarrow ? 1000 / 30 : lowCores ? 1000 / 36 : 0;
-            const dpr = Math.min(cap, window.devicePixelRatio || 1);
-            cw = Math.max(1, Math.round(rw * dpr));
-            ch = Math.max(1, Math.round(rh * dpr));
+            lastCssW = wCss;
+            lastCssH = hCss;
+            const isNarrow = wCss < 768;
+            // Balanced crisp DPR for shared PrismFlow + Hero LiquidGlassRing pass
+            const cap = params.current.enableHeroRing
+              ? isNarrow
+                ? 0.72
+                : lowCores
+                  ? 0.85
+                  : 1.0
+              : isNarrow
+                ? 0.55
+                : lowCores
+                  ? 0.65
+                  : 0.78;
+            drawInterval = isNarrow ? 1000 / 32 : lowCores ? 1000 / 36 : 0;
+            activeDpr = Math.min(cap, window.devicePixelRatio || 1);
+            cw = Math.max(1, Math.round(wCss * activeDpr));
+            ch = Math.max(1, Math.round(hCss * activeDpr));
             if (el.width !== cw || el.height !== ch) {
               el.width = cw;
               el.height = ch;
@@ -428,6 +555,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
 
           const syncStaticUniforms = () => {
             const p = params.current;
+            ctx.useProgram(program);
             ctx.uniform3fv(U.c0!, p.palette.c0);
             ctx.uniform3fv(U.c1!, p.palette.c1);
             ctx.uniform3fv(U.c2!, p.palette.c2);
@@ -444,13 +572,59 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
 
           const draw = () => {
             if (ctx.isContextLost()) return;
+
+            // Pass 1: PrismFlow background (+ Hero readability calm when ring layer is active)
+            ctx.disable(ctx.BLEND);
+            ctx.useProgram(program);
+            ctx.bindBuffer(ctx.ARRAY_BUFFER, buf);
+            ctx.enableVertexAttribArray(prismPosLoc);
+            ctx.vertexAttribPointer(prismPosLoc, 2, ctx.FLOAT, false, 0, 0);
             if (paletteDirty.current) syncStaticUniforms();
+
             const ptr = pointer.current;
+            const heroVisible =
+              params.current.enableHeroRing && scrollYCached < roH * 1.15;
+            const scrollOffsetPx = scrollYCached * activeDpr;
+
             ctx.uniform2f(U.r!, cw, ch);
             ctx.uniform1f(U.t!, clock.current.t);
             ctx.uniform1f(U.now!, clock.current.now);
             ctx.uniform3f(U.m!, ptr.x, ptr.y, ptr.on);
+            ctx.uniform1f(U.uCalm!, heroVisible ? 1.0 : 0.0);
+            ctx.uniform1f(U.uScrollY!, scrollOffsetPx);
             ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+
+            // Pass 2: Consolidated 3D Liquid Glass Ring (same WebGL context, skipped once scrolled past Hero)
+            if (heroVisible && ringReady && ringProg && ringLoc) {
+              ctx.enable(ctx.BLEND);
+              ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
+              ctx.useProgram(ringProg);
+              ctx.enableVertexAttribArray(ringLoc.aPosition);
+              ctx.vertexAttribPointer(
+                ringLoc.aPosition,
+                2,
+                ctx.FLOAT,
+                false,
+                0,
+                0,
+              );
+              uploadRingFrameUniforms(ctx, ringLoc, {
+                width: cw,
+                height: ch,
+                elapsed: ringElapsed,
+                px: ringPtrCurr.x,
+                py: ringPtrCurr.y,
+                ringPtrX: ringLocalCurr.x,
+                ringPtrY: ringLocalCurr.y,
+                velX: ringVelCurr.x,
+                velY: ringVelCurr.y,
+                interact: ringInteractCurr,
+                scrollOffsetPx,
+                opacity: stillRef.current ? 1 : ringOpacity,
+              });
+              ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+              ctx.disable(ctx.BLEND);
+            }
           };
 
           let last = performance.now();
@@ -465,12 +639,27 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             raf = 0;
             if (!canRun()) return;
             raf = requestAnimationFrame(frame);
-            if (drawInterval > 0 && ms - lastDraw < drawInterval) return;
+
+            const heroActivelyInteracting =
+              params.current.enableHeroRing &&
+              (ringInteractTarget > 0 ||
+                ringInteractCurr > 0.02 ||
+                hasPendingRingPtr);
+
+            if (
+              !heroActivelyInteracting &&
+              drawInterval > 0 &&
+              ms - lastDraw < drawInterval
+            ) {
+              return;
+            }
             lastDraw = ms;
+
             const dt = Math.min(0.05, Math.max(0, (ms - last) / 1000));
             last = ms;
             clock.current.now += dt;
             clock.current.t += dt * params.current.speed;
+
             if (params.current.interactive) {
               const ptr = pointer.current;
               const k = 1 - Math.exp(-dt * 3);
@@ -478,6 +667,39 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
               ptr.y += (ptr.ty - ptr.y) * k;
               ptr.on += (ptr.target - ptr.on) * (1 - Math.exp(-dt * 2.5));
             }
+
+            if (params.current.enableHeroRing && ringReady) {
+              applyPendingRingPointer();
+              ringElapsed += dt * params.current.heroRingSpeed;
+              if (ringOpacity < 1) {
+                ringOpacity = Math.min(1, ringOpacity + dt * 2.4);
+              }
+              const followRate = ringInteractTarget > 0 ? 2.3 : 1.45;
+              const sPtr = 1 - Math.exp(-dt * followRate);
+              const sInt =
+                1 -
+                Math.exp(
+                  -dt * (ringInteractTarget > ringInteractCurr ? 2.4 : 1.4),
+                );
+              const prevX = ringPtrCurr.x;
+              const prevY = ringPtrCurr.y;
+              ringPtrCurr.x += (ringPtrTarget.x - ringPtrCurr.x) * sPtr;
+              ringPtrCurr.y += (ringPtrTarget.y - ringPtrCurr.y) * sPtr;
+              ringLocalCurr.x += (ringLocalTarget.x - ringLocalCurr.x) * sPtr;
+              ringLocalCurr.y += (ringLocalTarget.y - ringLocalCurr.y) * sPtr;
+              ringInteractCurr +=
+                (ringInteractTarget - ringInteractCurr) * sInt;
+              const instVx = dt > 0.0005 ? (ringPtrCurr.x - prevX) / dt : 0;
+              const instVy = dt > 0.0005 ? (ringPtrCurr.y - prevY) / dt : 0;
+              const sVel = 1 - Math.exp(-dt * 3.0);
+              ringVelCurr.x +=
+                (Math.max(-0.7, Math.min(0.7, instVx * 0.35)) - ringVelCurr.x) *
+                sVel;
+              ringVelCurr.y +=
+                (Math.max(-0.7, Math.min(0.7, instVy * 0.35)) - ringVelCurr.y) *
+                sVel;
+            }
+
             draw();
           };
 
@@ -497,59 +719,144 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           stopRef.current = stop;
 
           onVisibility = () => {
-            if (document.hidden) stop();
-            else start();
+            if (document.hidden) {
+              stop();
+              releaseRingPointer();
+            } else {
+              start();
+            }
           };
 
+          ro?.disconnect();
           ro = new ResizeObserver((entries) => {
             const cr = entries[0]?.contentRect;
-            syncSize(cr?.width, cr?.height);
-            draw();
+            if (cr && cr.width > 0 && cr.height > 0) {
+              roW = cr.width;
+              roH = cr.height;
+              syncSize(roW, roH);
+              draw();
+            }
           });
           ro.observe(el);
           document.addEventListener("visibilitychange", onVisibility);
 
-          syncSize(undefined, undefined, true);
+          syncSize(roW, roH, true);
           syncStaticUniforms();
           draw();
+          el.style.opacity = "1";
           start();
+
+          // Kick off Pass 2 (LiquidGlassRing) shader compilation asynchronously on
+          // the SAME WebGL context after a calm idle slice so Pass 1 & Pass 2 never collide.
+          if (params.current.enableHeroRing) {
+            cancelRingIdle = scheduleIdleTask(() => {
+              if (disposed || ctx.isContextLost()) return;
+              const rVs = compile(ctx.VERTEX_SHADER, RING_VERTEX_SHADER);
+              const rFs = compile(ctx.FRAGMENT_SHADER, RING_FRAGMENT_SHADER);
+              ringProg = ctx.createProgram();
+              if (!rVs || !rFs || !ringProg) {
+                if (rVs) ctx.deleteShader(rVs);
+                if (rFs) ctx.deleteShader(rFs);
+                if (ringProg) ctx.deleteProgram(ringProg);
+                ringProg = null;
+                return;
+              }
+              const rProgram = ringProg;
+              ctx.attachShader(rProgram, rVs);
+              ctx.attachShader(rProgram, rFs);
+              ctx.linkProgram(rProgram);
+              ctx.deleteShader(rVs);
+              ctx.deleteShader(rFs);
+
+              const finalizeRing = () => {
+                if (disposed || ctx.isContextLost()) return;
+                if (!ctx.getProgramParameter(rProgram, ctx.LINK_STATUS)) {
+                  ctx.deleteProgram(rProgram);
+                  ringProg = null;
+                  return;
+                }
+                ringLoc = getRingUniformLocations(ctx, rProgram);
+                ringReady = true;
+                ringOpacity = stillRef.current ? 1 : 0.05;
+                draw();
+              };
+
+              if (parallelExt) {
+                const pollRing = () => {
+                  ringPollRaf = 0;
+                  if (disposed || ctx.isContextLost()) return;
+                  if (
+                    ctx.getProgramParameter(
+                      rProgram,
+                      parallelExt.COMPLETION_STATUS_KHR,
+                    )
+                  ) {
+                    finalizeRing();
+                  } else {
+                    ringPollRaf = requestAnimationFrame(pollRing);
+                  }
+                };
+                ringPollRaf = requestAnimationFrame(pollRing);
+              } else {
+                ringPollRaf = requestAnimationFrame(finalizeRing);
+              }
+            }, 650);
+          }
         };
 
         if (parallelExt) {
           const poll = () => {
             pollRaf = 0;
             if (disposed || ctx.isContextLost()) return;
-            if (ctx.getProgramParameter(program, parallelExt.COMPLETION_STATUS_KHR)) {
-              finishInit();
+            if (
+              ctx.getProgramParameter(
+                program,
+                parallelExt.COMPLETION_STATUS_KHR,
+              )
+            ) {
+              finishPrismInit();
             } else {
               pollRaf = requestAnimationFrame(poll);
             }
           };
           pollRaf = requestAnimationFrame(poll);
         } else {
-          // Graceful fallback: yield one frame before querying uniforms/LINK_STATUS
-          pollRaf = requestAnimationFrame(finishInit);
+          pollRaf = requestAnimationFrame(finishPrismInit);
         }
-      });
+      };
+
+      cancelPrismIdle = scheduleIdleTask(bootWebGL, 450);
 
       return () => {
         disposed = true;
-        if (bootRaf) cancelAnimationFrame(bootRaf);
+        cancelPrismIdle?.();
+        cancelRingIdle?.();
         if (pollRaf) cancelAnimationFrame(pollRaf);
+        if (ringPollRaf) cancelAnimationFrame(ringPollRaf);
         if (raf) cancelAnimationFrame(raf);
         ro?.disconnect();
-        if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+        unsubRingScroll?.();
+        if (onVisibility) {
+          document.removeEventListener("visibilitychange", onVisibility);
+        }
+        window.removeEventListener("pointermove", onPointerMove);
+        document.removeEventListener("pointerleave", onPointerLeave);
+        window.removeEventListener("blur", onPointerLeave);
+        window.removeEventListener("touchstart", onTouchStart);
+        window.removeEventListener("touchmove", onTouchMove);
+        window.removeEventListener("touchend", onTouchEnd);
+        window.removeEventListener("touchcancel", onTouchEnd);
         drawRef.current = null;
         startRef.current = null;
         stopRef.current = null;
         if (gl && !gl.isContextLost()) {
           if (buf) gl.deleteBuffer(buf);
           if (prog) gl.deleteProgram(prog);
+          if (ringProg) gl.deleteProgram(ringProg);
         }
       };
     }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // Pause/resume existing RAF cleanly when occlusion, paused prop, or reduced-motion changes
     React.useEffect(() => {
       if (still || paused) {
         stopRef.current?.();
@@ -567,7 +874,8 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             ? (e) => {
                 const r = e.currentTarget.getBoundingClientRect();
                 const a = r.width / r.height;
-                pointer.current.tx = ((e.clientX - r.left) / r.width - 0.5) * a * 2;
+                pointer.current.tx =
+                  ((e.clientX - r.left) / r.width - 0.5) * a * 2;
                 pointer.current.ty = (0.5 - (e.clientY - r.top) / r.height) * 2;
                 pointer.current.target = 1;
               }
@@ -584,16 +892,19 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
           "relative isolate min-h-[320px] w-full overflow-hidden",
           className,
         )}
-        style={{ backgroundColor: background }}
+        style={{
+          backgroundColor: background,
+          backgroundImage: `radial-gradient(62% 46% at 50% 48%, rgba(20, 45, 11, 0.52) 0%, rgba(7, 22, 7, 0.72) 52%, ${background} 100%)`,
+        }}
       >
         <canvas
           ref={canvas}
           aria-hidden
-          className="absolute inset-0 -z-10 size-full"
+          data-hero-ring={enableHeroRing ? "" : undefined}
+          className="absolute inset-0 -z-10 size-full opacity-0 transition-opacity duration-500 ease-out"
         />
         {children}
       </div>
     );
   },
 );
-

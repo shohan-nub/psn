@@ -1,9 +1,10 @@
 "use client";
 
 import * as React from "react";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { useHydratedReducedMotion, useNearViewport } from "@/lib/motion";
 
-const VIDEO_SRC = "/videos/uivitali_pindown_16x9.mp4";
+const DEFAULT_VIDEO_SRC = "/videos/uivitali_pindown_16x9.mp4";
 const VIDEO_ASPECT = 16 / 9;
 
 type BreakpointMode = "desktop" | "tablet" | "mobile";
@@ -266,20 +267,39 @@ function applyPinnedFrameStyles(
  *   experience (`0px` corners/margins) centered on the subject.
  * - Reduced Motion: Calm static framed panel matching Portfolio Showcase.
  */
-export function CinematicVideoSection() {
+export interface CinematicVideoSectionProps {
+  mainMedia?: ResolvedSlotMedia | null;
+  posterMedia?: ResolvedSlotMedia | null;
+}
+
+export function CinematicVideoSection({
+  mainMedia = null,
+  posterMedia = null,
+}: CinematicVideoSectionProps = {}) {
   const sectionRef = React.useRef<HTMLElement>(null);
   const stageRef = React.useRef<HTMLDivElement>(null);
   const windowRef = React.useRef<HTMLDivElement>(null);
   const mediaRef = React.useRef<HTMLDivElement>(null);
   const shadowRef = React.useRef<HTMLDivElement>(null);
   const videoRef = React.useRef<HTMLVideoElement>(null);
+  const [failedSrc, setFailedSrc] = React.useState<string | null>(null);
 
   const hydrated = useIsHydrated();
   const mode = useBreakpointMode();
   const still = useHydratedReducedMotion();
-  const nearViewport = useNearViewport(sectionRef, "900px 0px");
+  const nearViewport = useNearViewport(sectionRef, "1100px 0px");
 
-  const isPinnedLayout = hydrated && !still;
+  const isPinnedLayout = hydrated && nearViewport && !still;
+  const activeMainFailed =
+    mainMedia !== null && failedSrc === mainMedia.src;
+  const isImageOverride =
+    mainMedia !== null && mainMedia.kind === "image" && !activeMainFailed;
+  const effectiveVideoSrc =
+    mainMedia && mainMedia.kind === "video" && !activeMainFailed
+      ? mainMedia.src
+      : DEFAULT_VIDEO_SRC;
+  const effectivePosterSrc =
+    posterMedia?.src ?? mainMedia?.poster ?? undefined;
 
   // Synchronously apply resting GPU clip-path on mount/resize so there is
   // never a 1-frame fullscreen flash before the lazy GSAP bundle resolves.
@@ -336,6 +356,7 @@ export function CinematicVideoSection() {
   // Continuous muted autoplay when in/near the viewport without ever resetting
   // `currentTime` when the user scrolls back and forth.
   React.useEffect(() => {
+    if (!nearViewport) return;
     const video = videoRef.current;
     const section = sectionRef.current;
     if (!video || !section) return;
@@ -392,7 +413,7 @@ export function CinematicVideoSection() {
       video.removeEventListener("loadedmetadata", onCanPlay);
       video.removeEventListener("canplay", onCanPlay);
     };
-  }, []);
+  }, [nearViewport, effectiveVideoSrc, isImageOverride]);
 
   // GSAP ScrollTrigger GPU-composited scroll expansion.
   React.useEffect(() => {
@@ -568,17 +589,37 @@ export function CinematicVideoSection() {
             data-cinematic-video-media
             className="h-full w-full origin-center will-change-transform"
           >
-            <video
-              ref={videoRef}
-              src={VIDEO_SRC}
-              autoPlay
-              muted
-              loop
-              playsInline
-              preload="metadata"
-              aria-label="PSN Studio landscape showcase video"
-              className="block h-full w-full object-cover object-center"
-            />
+            {isImageOverride && mainMedia ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={mainMedia.src}
+                alt="PSN Studio landscape showcase visual"
+                loading="lazy"
+                decoding="async"
+                data-cms-slot="cinematic_video.main_video"
+                data-cms-kind="image"
+                onError={() => setFailedSrc(mainMedia.src)}
+                className="block h-full w-full object-cover object-center"
+              />
+            ) : (
+              <video
+                ref={videoRef}
+                src={nearViewport ? effectiveVideoSrc : undefined}
+                poster={nearViewport ? effectivePosterSrc : undefined}
+                autoPlay={nearViewport}
+                muted
+                loop
+                playsInline
+                preload={nearViewport ? "metadata" : "none"}
+                aria-label="PSN Studio landscape showcase video"
+                data-cms-slot="cinematic_video.main_video"
+                data-cms-kind="video"
+                onError={() => {
+                  if (mainMedia?.src) setFailedSrc(mainMedia.src);
+                }}
+                className="block h-full w-full object-cover object-center"
+              />
+            )}
           </div>
         </div>
       </div>

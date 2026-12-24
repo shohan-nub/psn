@@ -20,7 +20,7 @@ const ACTIVE_INDEX = 0;
  * chromatic light-wave background; only the "Get in Touch" CTA has its own
  * glass surface and translucent border.
  */
-export function Navbar() {
+export function Navbar({ logoSrc }: { logoSrc?: string | null } = {}) {
   const [open, setOpen] = useState(false);
   const [hovered, setHovered] = useState<number | null>(null);
   const [indicator, setIndicator] = useState<{ x: number; ready: boolean }>({
@@ -34,19 +34,31 @@ export function Navbar() {
   const target = hovered ?? ACTIVE_INDEX;
 
   // Slide the lime indicator dot under the hovered (or active) link.
+  // Deferred to rAF & skipped on mobile (< 768px) to avoid mount-time forced reflows.
   useEffect(() => {
-    const update = () => {
+    let raf = 0;
+    const measure = () => {
+      raf = 0;
+      if (window.innerWidth < 768) return;
       const link = linkRefs.current[target];
       const list = listRef.current;
       if (!link || !list) return;
       const l = link.getBoundingClientRect();
       const p = list.getBoundingClientRect();
+      if (l.width === 0 || p.width === 0) return;
       setIndicator({ x: l.left - p.left + l.width / 2, ready: true });
     };
-    update();
-    window.addEventListener("resize", update);
-    void document.fonts?.ready.then(update);
-    return () => window.removeEventListener("resize", update);
+    const schedule = () => {
+      if (raf) cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(measure);
+    };
+    schedule();
+    window.addEventListener("resize", schedule, { passive: true });
+    void document.fonts?.ready.then(schedule);
+    return () => {
+      if (raf) cancelAnimationFrame(raf);
+      window.removeEventListener("resize", schedule);
+    };
   }, [target]);
 
   // Mobile menu: lock scroll, close on Escape, close when resizing up.
@@ -87,7 +99,7 @@ export function Navbar() {
           className="relative z-[60] rounded-md outline-none focus-visible:ring-2 focus-visible:ring-lime/70 focus-visible:ring-offset-4 focus-visible:ring-offset-transparent"
           aria-label="PSN Studio — Home"
         >
-          <Logo size="sm" decorative />
+          <Logo size="sm" decorative src={logoSrc} />
         </a>
 
         {/* Center — links (desktop) */}

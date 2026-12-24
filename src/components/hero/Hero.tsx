@@ -2,20 +2,32 @@ import type { CSSProperties } from "react";
 import { Logo } from "@/components/brand/Logo";
 import { BlurText } from "@/components/reactbits/BlurText";
 import { Navbar } from "@/components/site/Navbar";
-import { ArrowUpRight, PlayIcon } from "@/components/ui/icons";
+import { ArrowUpRight } from "@/components/ui/icons";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { HeroBackground } from "./HeroBackground";
+import { HeroShowreelTrigger } from "./HeroShowreelTrigger";
 
-export function Hero() {
+export interface HeroProps {
+  backgroundMedia?: ResolvedSlotMedia | null;
+  showreelMedia?: ResolvedSlotMedia | null;
+  logoSrc?: string | null;
+}
+
+export function Hero({
+  backgroundMedia = null,
+  showreelMedia = null,
+  logoSrc = null,
+}: HeroProps = {}) {
   return (
     <section
       aria-labelledby="hero-heading"
       className="relative isolate z-10 flex min-h-[100svh] w-full flex-col overflow-hidden"
     >
-      {/* Autonomous ChromaWaves background + interactive 3D Liquid Glass Ring */}
-      <HeroBackground />
+      {/* Autonomous ChromaWaves background + optional CMS background + interactive 3D Liquid Glass Ring */}
+      <HeroBackground backgroundMedia={backgroundMedia} />
 
       {/* Minimal floating container-less navbar */}
-      <Navbar />
+      <Navbar logoSrc={logoSrc} />
 
       {/* Hero content centered inside the hollow core of the 3D liquid-glass ring */}
       <div className="relative z-10 flex flex-1 items-center justify-center px-6 pb-4 pt-12 sm:pt-14">
@@ -24,7 +36,7 @@ export function Hero() {
           className="flex w-full max-w-[250px] flex-col items-center text-center sm:max-w-[430px] md:max-w-[460px] lg:max-w-[480px] xl:max-w-[530px]"
         >
           <div data-hero-logo>
-            <Logo size="lg" />
+            <Logo size="lg" src={logoSrc} />
           </div>
 
           <h1
@@ -63,15 +75,10 @@ export function Hero() {
               </span>
             </a>
 
-            <button
-              type="button"
-              data-hero-cta
+            <HeroShowreelTrigger
+              media={showreelMedia}
               style={{ "--cta-i": 1 } as CSSProperties}
-              aria-label="Play showreel"
-              className="grid size-10 place-items-center rounded-full border border-white/55 bg-[#030903]/45 text-[#F7F9F4] shadow-[0_8px_24px_-8px_rgb(0_0_0/0.7)] backdrop-blur-md outline-none transition-colors duration-200 hover:border-white/85 hover:bg-[#071607]/65 focus-visible:ring-2 focus-visible:ring-lime focus-visible:ring-offset-2 focus-visible:ring-offset-[#030903] sm:size-[3.35rem]"
-            >
-              <PlayIcon className="ml-0.5 size-3 sm:size-4" />
-            </button>
+            />
           </div>
         </div>
       </div>

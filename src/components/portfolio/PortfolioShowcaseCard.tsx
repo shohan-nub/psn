@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import Image from "next/image";
+import { CmsMediaView } from "@/components/cms/CmsMediaView";
 import type {
   PortfolioAspect,
   PortfolioItem,
@@ -61,31 +62,45 @@ export function PortfolioShowcaseCard({
     : WIDTH_CLASSES[item.widthVariant ?? "full"];
   const radiusClass = RADIUS_CLASSES[item.radiusVariant ?? "lg"];
 
+  const effectiveKind = item.cmsMedia?.kind ?? item.mediaType;
+
   return (
     <article
       data-work-card
       data-work-id={item.id}
       data-work-category={item.category}
-      data-media-type={item.mediaType}
+      data-media-type={effectiveKind}
       className={`group relative overflow-hidden bg-[#0E1E0E] shadow-[0_18px_40px_-22px_rgba(0,0,0,0.68)] ring-1 ring-[#F7F9F4]/[0.07] [contain:layout_paint] ${aspectClass} ${widthClass} ${radiusClass}`}
     >
-      <Image
-        src={item.image}
-        alt={item.title}
-        width={dims.w}
-        height={dims.h}
-        sizes={
-          compactWidth
-            ? "(min-width: 640px) 280px, 44vw"
-            : "(min-width: 1280px) 300px, (min-width: 1024px) 24vw, 44vw"
-        }
-        quality={78}
-        loading="lazy"
-        decoding="async"
-        draggable={false}
-        style={{ objectPosition: item.objectPosition ?? "50% 50%" }}
-        className="size-full object-cover"
-      />
+      {item.cmsMedia ? (
+        <CmsMediaView
+          media={item.cmsMedia}
+          alt={item.title}
+          objectPosition={item.objectPosition ?? "50% 50%"}
+          fallbackImageSrc={item.image}
+          loading="lazy"
+          data-cms-slot={`selected_work.${item.cmsMedia.slotKey}`}
+          className="size-full object-cover"
+        />
+      ) : (
+        <Image
+          src={item.image}
+          alt={item.title}
+          width={dims.w}
+          height={dims.h}
+          sizes={
+            compactWidth
+              ? "(min-width: 640px) 280px, 44vw"
+              : "(min-width: 1280px) 300px, (min-width: 1024px) 24vw, 44vw"
+          }
+          quality={78}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+          style={{ objectPosition: item.objectPosition ?? "50% 50%" }}
+          className="size-full object-cover"
+        />
+      )}
 
       {/* Hover-only subtle bottom scrim & quiet metadata — zero image color tint, zero card lift/tilt */}
       <div

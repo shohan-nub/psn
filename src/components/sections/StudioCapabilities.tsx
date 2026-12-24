@@ -2,6 +2,7 @@
 
 import * as React from "react";
 import dynamic from "next/dynamic";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { scheduleIdleTask, useNearViewport } from "@/lib/motion";
 import { prefetchModuleOnce } from "@/lib/webgl";
 
@@ -38,7 +39,11 @@ const StudioCapabilitiesGrid = dynamic(
  * (strictly separate from mounting React/WebGL), then hydrates the grid only
  * as the user approaches `#capabilities`.
  */
-export function StudioCapabilities() {
+export function StudioCapabilities({
+  telemetryMedia = null,
+}: {
+  telemetryMedia?: ResolvedSlotMedia | null;
+} = {}) {
   const sectionRef = React.useRef<HTMLElement>(null);
   const nearViewport = useNearViewport(sectionRef, "120px 0px");
 
@@ -71,7 +76,11 @@ export function StudioCapabilities() {
       className="psn-capabilities-rise relative z-20 w-full overflow-x-clip bg-[#F4F5F0] pb-16 pt-2 text-[#030903] sm:pb-20 sm:pt-4 lg:pb-24 lg:pt-0"
     >
       <div className="mx-auto max-w-[1320px] px-4 sm:px-6 lg:px-10">
-        {nearViewport ? <StudioCapabilitiesGrid /> : <CapabilitiesPlaceholder />}
+        {nearViewport ? (
+          <StudioCapabilitiesGrid telemetryMedia={telemetryMedia} />
+        ) : (
+          <CapabilitiesPlaceholder />
+        )}
       </div>
     </section>
   );

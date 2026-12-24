@@ -2,22 +2,26 @@
 
 /**
  * TestimonialMarqueeSection — Three-lane alternating infinite review marquee
- * immediately following the cinematic fullscreen video section.
+ * driven live by MariaDB testimonials (`cms-testimonials` cache tag).
  *
- * Built on Motion Brew's testimonial card anatomy (`AvatarTestimonial` /
- * `TestimonialStack`) and endless loop lane architecture (`PrismCarousel`),
- * styled seamlessly in PSN Studio's warm off-white light theme (`#F4F5F0`)
- * with GPU-composited CSS `translate3d` tracks for zero React re-renders.
+ * Directions remain strictly alternating:
+ *   Row 1: Right → Left (`rtl`)
+ *   Row 2: Left → Right (`ltr`)
+ *   Row 3: Right → Left (`rtl`)
+ *
+ * Uses GPU-composited CSS `translate3d` tracks paused offscreen via
+ * IntersectionObserver, tiles small sets strictly in rendered DOM (never
+ * creating duplicate DB records), and respects `prefers-reduced-motion`.
  */
 
 import * as React from "react";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { useHydratedReducedMotion } from "@/lib/motion";
-import {
-  testimonialRows,
-  type StudioTestimonial,
-} from "@/data/testimonials";
+import type {
+  PublicTestimonial,
+  PublicTestimonialRows,
+} from "@/lib/testimonials";
 import { TestimonialMarqueeCard } from "@/components/ui/TestimonialMarqueeCard";
-import "./TestimonialMarqueeSection.css";
 
 interface MarqueeLaneConfig {
   id: string;
@@ -37,68 +41,111 @@ const LANE_CONFIGS: readonly [
   {
     id: "lane-1",
     direction: "rtl",
-    durationSec: 54,
-    delaySec: -9,
+    durationSec: 58,
+    delaySec: -8,
     tone: "primary",
   },
   {
     id: "lane-2",
     direction: "ltr",
-    durationSec: 64,
-    delaySec: -27,
+    durationSec: 68,
+    delaySec: -26,
     tone: "elevated",
   },
   {
     id: "lane-3",
     direction: "rtl",
-    durationSec: 46,
-    delaySec: -33,
+    durationSec: 50,
+    delaySec: -34,
     tone: "primary",
   },
 ];
 
+const MIN_SEQUENCE_CARDS = 6;
+
+function buildSeamlessLaneSequence(
+  items: readonly PublicTestimonial[],
+): Array<{ item: PublicTestimonial; tileIndex: number; key: string }> {
+  if (items.length === 0) return [];
+  const repeats = Math.max(1, Math.ceil(MIN_SEQUENCE_CARDS / items.length));
+  const out: Array<{ item: PublicTestimonial; tileIndex: number; key: string }> =
+    [];
+  for (let rep = 0; rep < repeats; rep += 1) {
+    for (const item of items) {
+      out.push({
+        item,
+        tileIndex: rep,
+        key: `${item.id}-t${rep}`,
+      });
+    }
+  }
+  return out;
+}
+
+function rotateArray<T>(list: readonly T[], offset: number): T[] {
+  if (list.length <= 1) return [...list];
+  const shift = ((offset % list.length) + list.length) % list.length;
+  return [...list.slice(shift), ...list.slice(0, shift)];
+}
+
 export interface TestimonialMarqueeSectionProps {
-  /** Optional 3-row override for future CMS / Admin Panel review injection. */
-  rows?: readonly [
-    readonly StudioTestimonial[],
-    readonly StudioTestimonial[],
-    readonly StudioTestimonial[],
-  ];
+  /** Published testimonials distributed across the 3 marquee rows from MariaDB. */
+  rows: PublicTestimonialRows;
+  /** Total published count from MariaDB. */
+  totalPublished: number;
+  /** Retained for backward compatibility with optional review badge slot. */
+  badgeImage?: ResolvedSlotMedia | null;
 }
 
 export function TestimonialMarqueeSection({
-  rows = testimonialRows,
+  rows,
+  totalPublished,
 }: TestimonialMarqueeSectionProps) {
   const sectionRef = React.useRef<HTMLElement>(null);
   const reducedMotion = useHydratedReducedMotion();
+  const [isActive, setIsActive] = React.useState(false);
+  const [hasEntered, setHasEntered] = React.useState(false);
 
-  // Toggle compositor playback directly via data attribute (zero React re-renders)
-  // so Hero, Portfolio Showcase, and CinematicVideoSection run with zero interference.
   React.useEffect(() => {
     const el = sectionRef.current;
     if (!el) return;
 
     if (reducedMotion) {
-      el.dataset.marqueeActive = "false";
       return;
     }
 
     if (typeof IntersectionObserver === "undefined") {
-      el.dataset.marqueeActive = "true";
-      return;
+      const id = window.requestAnimationFrame(() => {
+        setIsActive(true);
+        setHasEntered(true);
+      });
+      return () => window.cancelAnimationFrame(id);
     }
 
     const io = new IntersectionObserver(
       (entries) => {
         const intersecting = entries.some((entry) => entry.isIntersecting);
-        el.dataset.marqueeActive = intersecting ? "true" : "false";
+        setIsActive(intersecting);
+        if (intersecting) {
+          setHasEntered(true);
+        }
       },
-      { rootMargin: "260px 0px", threshold: 0.01 },
+      { rootMargin: "420px 0px", threshold: 0.01 },
     );
 
     io.observe(el);
     return () => io.disconnect();
   }, [reducedMotion]);
+
+  const combinedPublished = React.useMemo(
+    () => [...rows[0], ...rows[1], ...rows[2]],
+    [rows],
+  );
+
+  // If all testimonials are hidden in Admin, keep the public page clean with zero empty lanes
+  if (totalPublished === 0 || combinedPublished.length === 0) {
+    return null;
+  }
 
   return (
     <section
@@ -106,21 +153,22 @@ export function TestimonialMarqueeSection({
       ref={sectionRef}
       aria-labelledby="words-that-move-us-heading"
       data-marquee-section
-      data-marquee-active="false"
-      className="relative w-full overflow-x-clip bg-[#F4F5F0] py-20 text-[#142018] sm:py-24 lg:py-28"
+      data-marquee-active={isActive && !reducedMotion ? "true" : "false"}
+      data-published-count={totalPublished}
+      className="relative w-full overflow-x-clip bg-[#F4F5F0] py-20 text-[#071607] sm:py-24 lg:py-28"
     >
-      {/* Restrained editorial heading on clean off-white canvas */}
+      {/* Editorial section header */}
       <div className="relative z-10 mx-auto max-w-[1460px] px-4 text-center sm:px-6 lg:px-10 xl:px-14">
         <p className="inline-flex items-center gap-2 font-display text-[0.68rem] font-semibold uppercase tracking-[0.22em] text-[#5C665E]">
           <span
             aria-hidden="true"
-            className="size-1.5 rounded-full bg-[#B7FF00] ring-1 ring-[#142018]/18"
+            className="size-1.5 rounded-full bg-[#B7FF00] ring-1 ring-[#071607]/20"
           />
-          Client Notes
+          Client Perspectives
         </p>
         <h2
           id="words-that-move-us-heading"
-          className="mt-2.5 font-display text-[1.75rem] font-semibold leading-[1.08] tracking-[-0.032em] text-[#142018] sm:text-[2.1rem] lg:text-[2.35rem]"
+          className="mt-2.5 font-display text-[1.75rem] font-semibold leading-[1.08] tracking-[-0.032em] text-[#071607] sm:text-[2.15rem] lg:text-[2.45rem]"
         >
           Words That{" "}
           <span className="font-serif font-medium italic tracking-[-0.015em] text-[#24500B]">
@@ -131,7 +179,7 @@ export function TestimonialMarqueeSection({
 
       {/* Three full-width alternating horizontal marquee lanes */}
       <div className="relative mt-11 flex w-full flex-col gap-4 sm:mt-14 sm:gap-5 lg:gap-6">
-        {/* Soft off-white edge melts matching the #F4F5F0 page canvas */}
+        {/* Soft edge melts into #F4F5F0 */}
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-y-0 left-0 z-10 w-10 bg-gradient-to-r from-[#F4F5F0] via-[#F4F5F0]/80 to-transparent sm:w-20 lg:w-32"
@@ -142,12 +190,25 @@ export function TestimonialMarqueeSection({
         />
 
         {LANE_CONFIGS.map((lane, laneIdx) => {
-          const laneItems = rows[laneIdx] ?? [];
+          const explicitLaneItems = rows[laneIdx] ?? [];
+          const isFallbackRow = explicitLaneItems.length === 0;
+          const laneSource = isFallbackRow
+            ? rotateArray(combinedPublished, laneIdx * 2)
+            : explicitLaneItems;
+          const renderedSequence = hasEntered
+            ? buildSeamlessLaneSequence(laneSource)
+            : laneSource.map((item) => ({
+                item,
+                tileIndex: 0,
+                key: `${item.id}-t0`,
+              }));
+
           return (
             <div
               key={lane.id}
               data-marquee-lane={laneIdx + 1}
               data-marquee-dir={lane.direction}
+              data-marquee-fallback-row={isFallbackRow ? "true" : "false"}
               className="relative w-full overflow-hidden"
             >
               <div
@@ -163,31 +224,37 @@ export function TestimonialMarqueeSection({
                       }
                 }
               >
-                {/* Primary sequence (matching gap + trailing padding guarantees exact 50% seamless wrap) */}
+                {/* Primary sequence (matching gap + trailing padding ensures exact 50% wrap) */}
                 <div className="flex shrink-0 items-stretch gap-4 pr-4 sm:gap-5 sm:pr-5">
-                  {laneItems.map((item) => (
+                  {renderedSequence.map(({ item, tileIndex, key }) => (
                     <TestimonialMarqueeCard
-                      key={item.id}
+                      key={key}
                       item={item}
                       tone={lane.tone}
+                      isPrimaryPass={tileIndex === 0 && !isFallbackRow}
+                      eagerAvatar={hasEntered}
                     />
                   ))}
                 </div>
 
-                {/* Single duplicate sequence for seamless loop (hidden from AT and hidden under reduced motion) */}
-                <div
-                  aria-hidden="true"
-                  data-marquee-duplicate="true"
-                  className="flex shrink-0 items-stretch gap-4 pr-4 sm:gap-5 sm:pr-5"
-                >
-                  {laneItems.map((item) => (
-                    <TestimonialMarqueeCard
-                      key={`${item.id}-dup`}
-                      item={item}
-                      tone={lane.tone}
-                    />
-                  ))}
-                </div>
+                {/* Duplicate half mounted on approach to viewport so initial SSR DOM stays lean */}
+                {hasEntered && (
+                  <div
+                    aria-hidden="true"
+                    data-marquee-duplicate="true"
+                    className="flex shrink-0 items-stretch gap-4 pr-4 sm:gap-5 sm:pr-5"
+                  >
+                    {renderedSequence.map(({ item, key }) => (
+                      <TestimonialMarqueeCard
+                        key={`${key}-dup`}
+                        item={item}
+                        tone={lane.tone}
+                        isPrimaryPass={false}
+                        eagerAvatar={hasEntered}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           );

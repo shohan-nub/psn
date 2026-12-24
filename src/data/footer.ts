@@ -1,11 +1,7 @@
-export interface FooterNavLink {
+export interface FooterLinkItem {
   label: string;
-  href: string;
-}
-
-export interface FooterSocialLink {
-  label: string;
-  href: string;
+  href?: string;
+  external?: boolean;
 }
 
 export interface GlobeHub {
@@ -16,36 +12,71 @@ export interface GlobeHub {
 }
 
 export const FOOTER_COPY = {
-  statementLead: "Creative Ideas.",
-  statementItalic: "Cinematic",
-  statementTail: "Execution.",
-  supportingText:
-    "We build visual experiences and campaigns that help ambitious brands stand out.",
-  ctaPromptLead: "Have something in mind?",
-  ctaPromptAction: "Let's make it happen.",
-  ctaLabel: "Start a Project",
-  ctaHref: "#contact",
-  globeEyebrow: "GLOBAL REACH · PSN STUDIO",
-  globeHint: "Drag to rotate",
+  brandDescription:
+    "Creative films, branding and campaigns built to move brands forward.",
+  exploreHeading: "Explore",
+  servicesHeading: "Services",
+  connectHeading: "Connect",
+  getInTouchHeading: "Get in Touch",
+  getInTouchPrompt: "Have a project in mind?",
+  getInTouchCtaLabel: "Start a conversation",
+  getInTouchCtaHref: "#contact",
   copyright: "© 2026 PSN Studio. All rights reserved.",
 } as const;
 
-export const FOOTER_NAV_LINKS: readonly FooterNavLink[] = [
-  { label: "Projects", href: "#work" },
-  { label: "Services", href: "#services" },
+export const FOOTER_EXPLORE_LINKS: readonly FooterLinkItem[] = [
+  { label: "Selected Work", href: "#work" },
   { label: "About", href: "#capabilities" },
+  { label: "Services", href: "#services" },
   { label: "Contact", href: "#contact" },
 ] as const;
 
+export const FOOTER_SERVICE_LINKS: readonly FooterLinkItem[] = [
+  { label: "Brand Films", href: "#work" },
+  { label: "Product Commercials", href: "#work" },
+  { label: "Social Media Campaigns", href: "#work" },
+  { label: "Creative Direction", href: "#work" },
+  { label: "Brand Identity", href: "#services" },
+] as const;
+
 /**
- * Intentionally empty until live PSN Studio social profile URLs are configured.
- * Add verified `{ label, href }` entries here when ready.
+ * Editable Connect destinations.
+ * Provide live URLs via environment variables (or replace `undefined` directly
+ * here) when accounts are ready — no fake addresses, phone numbers, or social
+ * handles are invented.
  */
-export const FOOTER_SOCIAL_LINKS: readonly FooterSocialLink[] = [];
+export const FOOTER_CONNECT_LINKS: readonly FooterLinkItem[] = [
+  {
+    label: "Email",
+    href: process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim()
+      ? `mailto:${process.env.NEXT_PUBLIC_CONTACT_EMAIL.trim()}`
+      : undefined,
+  },
+  {
+    label: "WhatsApp",
+    href: process.env.NEXT_PUBLIC_WHATSAPP_URL?.trim() || undefined,
+    external: true,
+  },
+  {
+    label: "Instagram",
+    href: process.env.NEXT_PUBLIC_INSTAGRAM_URL?.trim() || undefined,
+    external: true,
+  },
+  {
+    label: "LinkedIn",
+    href: process.env.NEXT_PUBLIC_LINKEDIN_URL?.trim() || undefined,
+    external: true,
+  },
+  {
+    label: "Facebook",
+    href: process.env.NEXT_PUBLIC_FACEBOOK_URL?.trim() || undefined,
+    external: true,
+  },
+] as const;
 
 /**
  * Geographic coordinates for subtle great-circle creative-network arcs on the
- * footer 3D globe (purely decorative city coordinates — zero invented people).
+ * footer 3D globe (city coordinates only — zero invented people or clients).
  */
 export const FOOTER_GLOBE_HUBS: readonly GlobeHub[] = [
   { city: "Dhaka", lat: 23.81, lon: 90.41, accent: "lime" },

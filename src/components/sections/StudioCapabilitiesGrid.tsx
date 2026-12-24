@@ -21,6 +21,8 @@ import {
   TestimonialStack,
   type TestimonialStackItem,
 } from "@/components/testimonial-stack";
+import { CmsMediaView } from "@/components/cms/CmsMediaView";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import {
   PSN_DURATION,
   PSN_EASE,
@@ -314,7 +316,11 @@ function BentoCell({
  * so ~190 KB of card code, AuraCard WebGL, and PixelFeatureCard Canvas 2D stay
  * off the initial Hero hydration critical path).
  */
-export function StudioCapabilitiesGrid() {
+export function StudioCapabilitiesGrid({
+  telemetryMedia = null,
+}: {
+  telemetryMedia?: ResolvedSlotMedia | null;
+} = {}) {
   return (
     <MotionConfig reducedMotion="user">
       <div className="grid grid-cols-1 gap-5 md:grid-cols-12 xl:gap-6">
@@ -434,7 +440,18 @@ export function StudioCapabilitiesGrid() {
               </div>
             }
           >
-            <CampaignMonitorScreen />
+            {telemetryMedia ? (
+              <div className="relative h-full w-full overflow-hidden bg-[#071607]">
+                <CmsMediaView
+                  media={telemetryMedia}
+                  alt="PSN Studio Capability Visual"
+                  data-cms-slot="what_we_create.capability_card_visuals"
+                  className="size-full object-cover"
+                />
+              </div>
+            ) : (
+              <CampaignMonitorScreen />
+            )}
           </PixelFeatureCard>
         </BentoCell>
 

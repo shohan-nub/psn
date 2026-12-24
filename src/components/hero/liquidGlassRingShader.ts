@@ -1,0 +1,529 @@
+/**
+ * Shared 3D SDF-raymarched Liquid Glass Ring GLSL shaders & uniform math.
+ * Used both by the consolidated Hero WebGL pass inside `PrismFlow` (single
+ * shared WebGL context + single rAF loop) and by the standalone overlay
+ * `LiquidGlassRing` when a CMS `hero.background_visual` image/video is active.
+ */
+
+export const RING_VERTEX_SHADER = `
+attribute vec2 aPosition;
+void main() {
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}
+`;
+
+export const RING_FRAGMENT_SHADER = `
+precision highp float;
+
+uniform vec2 uResolution;
+uniform vec2 uPointer;
+uniform vec2 uRingPtr;
+uniform vec2 uVelocity;
+uniform float uInteract;
+uniform float uScrollOffsetPx;
+uniform float uRingOpacity;
+
+uniform vec3 uCamRo;
+uniform vec3 uCamFwd;
+uniform vec3 uCamRight;
+uniform vec3 uCamUp;
+uniform vec2 uDrift;
+uniform vec4 uTiltSC;
+uniform vec4 uPhaseA;
+uniform vec4 uPhaseB;
+uniform float uTwistBase;
+uniform vec4 uEnvGlide;
+uniform vec3 uL1;
+uniform vec3 uL2;
+uniform vec3 uLptr;
+uniform vec2 uCausticCenter;
+uniform vec2 uPtrScaled;
+
+const vec3 L_BLACK      = vec3(0.0001, 0.0006, 0.0001);
+const vec3 L_DARK_GREEN = vec3(0.0004, 0.0046, 0.0004);
+const vec3 L_OLIVE      = vec3(0.0038, 0.0221, 0.0010);
+const vec3 L_FOREST     = vec3(0.0136, 0.0774, 0.0010);
+const vec3 L_LIME       = vec3(0.4810, 1.0000, 0.0000);
+const vec3 L_LIGHT_LIME = vec3(0.6730, 1.0000, 0.1410);
+const vec3 L_L3         = vec3(-0.6600, -0.5200, 0.5400);
+
+vec3 toSrgb(vec3 c) { return pow(clamp(c, 0.0, 1.0), vec3(0.454545)); }
+
+float pow16(float x) { float x2 = x * x; float x4 = x2 * x2; float x8 = x4 * x4; return x8 * x8; }
+float pow128(float x) { float p = pow16(x); float p2 = p * p; float p4 = p2 * p2; return p4 * p4; }
+float pow256(float x) { float p = pow128(x); return p * p; }
+
+mat2 rot2d(float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return mat2(c, s, -s, c);
+}
+
+float smin(float a, float b, float k) {
+  float h = clamp(0.5 + 0.5 * (b - a) / max(k, 0.0001), 0.0, 1.0);
+  return mix(b, a, h) - k * h * (1.0 - h);
+}
+
+float sdEllipse(vec2 p, vec2 r) {
+  float k0 = length(p / r);
+  float k1 = length(p / (r * r));
+  return k0 * (k0 - 1.0) / max(k1, 0.0001);
+}
+
+float mapGlass(vec3 p, float tubeScale) {
+  p.xy -= uDrift;
+
+  float cy = uTiltSC.x, sy = uTiltSC.y;
+  p.xz = vec2(cy * p.x - sy * p.z, sy * p.x + cy * p.z);
+  float cx = uTiltSC.z, sx = uTiltSC.w;
+  p.yz = vec2(cx * p.y - sx * p.z, sx * p.y + cx * p.z);
+
+  vec3 ps = vec3(p.x * 0.865, p.y * 1.04, p.z);
+  float theta = atan(ps.y, ps.x);
+
+  float prox = 0.0;
+  float velAlong = 0.0;
+  float velTangent = 0.0;
+  if (uInteract > 0.001) {
+    vec2 dp = ps.xy - uPtrScaled;
+    prox = exp(-dot(dp, dp) * 2.0) * uInteract;
+    if (prox > 0.002) {
+      vec2 radialDir = normalize(ps.xy + vec2(1e-4));
+      velAlong = dot(uVelocity, radialDir);
+      velTangent = uVelocity.x * (-radialDir.y) + uVelocity.y * radialDir.x;
+    }
+  }
+
+  float R = 0.985
+    + 0.028 * sin(3.0 * theta + 0.65 + uPhaseA.x)
+    + 0.022 * cos(2.0 * theta - 0.85 - uPhaseA.y)
+    + 0.012 * sin(4.0 * theta + 1.40 + uPhaseA.z)
+    + prox * (0.014 + 0.008 * clamp(velAlong, -1.0, 1.0));
+
+  float zWave =
+    0.058 * sin(2.0 * theta + 0.42 - uPhaseA.w)
+    + 0.028 * cos(3.0 * theta - 0.92 + uPhaseB.x)
+    + prox * 0.020;
+
+  vec2 c = vec2(length(ps.xy) - R, ps.z - zWave);
+
+  float twist =
+    1.5 * theta
+    + 0.42 * sin(2.0 * theta - 0.35 + uPhaseB.y)
+    + 0.18 * cos(3.0 * theta + 0.80 - uPhaseB.z)
+    + uTwistBase
+    + prox * (0.10 + 0.07 * clamp(velTangent, -1.0, 1.0));
+
+  vec2 tc = rot2d(twist) * c;
+
+  float swell =
+    0.86
+    + 0.18 * sin(3.0 * theta - 0.45 + uPhaseB.w)
+    + 0.10 * cos(2.0 * theta + 1.15 - uPhaseB.z)
+    + prox * 0.04;
+
+  float ts = swell * tubeScale;
+  vec2 off = vec2(0.052, 0.018) * ts;
+  vec2 rad = vec2(0.106, 0.068) * ts;
+
+  float d1 = sdEllipse(tc - off, rad);
+  float d2 = sdEllipse(tc + off, rad);
+  return smin(d1, d2, 0.090 * ts) * 0.62;
+}
+
+vec3 calcNormal(vec3 p, float tubeScale) {
+  const float e = 0.0014;
+  vec3 n = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec3 k = i == 0 ? vec3(1.0, -1.0, -1.0)
+           : i == 1 ? vec3(-1.0, -1.0, 1.0)
+           : i == 2 ? vec3(-1.0, 1.0, -1.0)
+                    : vec3(1.0, 1.0, 1.0);
+    n += k * mapGlass(p + k * e, tubeScale);
+    if (uResolution.x < 0.0) break;
+  }
+  return normalize(n);
+}
+
+vec3 evalStudioEnv(vec3 dir) {
+  vec3 d = normalize(dir);
+  vec3 env = mix(L_BLACK * 0.35, L_DARK_GREEN * 0.48, smoothstep(-0.6, 0.85, d.y));
+
+  float glideA = uEnvGlide.x;
+  float glideB = uEnvGlide.y;
+  float tA = uEnvGlide.z;
+  float tB = uEnvGlide.w;
+
+  float box1Az = d.x * 0.82 + d.z * 0.57 + 0.38 - glideA * 0.6;
+  float box1El = d.y - 0.62 - 0.09 * sin(d.x * 2.2 + tA) - uPointer.y * 0.12;
+  float softbox1 =
+    smoothstep(0.46, 0.20, abs(box1Az)) *
+    smoothstep(0.18, 0.04, abs(box1El));
+
+  float box2Az = d.x - 0.72 + glideB * 0.34;
+  float box2El = d.y - 0.08 - 0.10 * cos(d.z * 2.0 - tB) + uPointer.y * 0.14;
+  float softbox2 =
+    smoothstep(0.22, 0.05, abs(box2Az)) *
+    smoothstep(0.54, 0.24, abs(box2El));
+
+  float box3Az = d.x + 0.64 - glideA * 0.32;
+  float box3El = d.y + 0.48 + 0.07 * sin(d.z * 2.3 + tB * 0.94);
+  float softbox3 =
+    smoothstep(0.28, 0.06, abs(box3Az)) *
+    smoothstep(0.20, 0.04, abs(box3El));
+
+  float ptrReflect = uInteract > 0.001
+    ? pow16(max(dot(d, uLptr), 0.0)) * uInteract
+    : 0.0;
+
+  vec3 pureWhite = vec3(0.98, 1.0, 0.98);
+  env += pureWhite * (softbox1 * 2.75 + softbox2 * 2.05 + softbox3 * 1.55);
+  env += mix(pureWhite, L_LIGHT_LIME, 0.25) * ptrReflect * 0.85;
+
+  float greenCardA =
+    smoothstep(0.55, 0.15, abs(d.x - 0.44 + glideB * 0.45)) *
+    smoothstep(0.32, 0.06, abs(d.y + 0.34 - 0.08 * sin(d.x * 2.2 - tA)));
+  float greenCardB =
+    smoothstep(0.52, 0.14, abs(d.x + 0.52 - glideA * 0.38)) *
+    smoothstep(0.28, 0.05, abs(d.y - 0.14 + 0.08 * cos(d.x * 2.0 + tB * 1.12)));
+
+  float gA2 = greenCardA * greenCardA;
+  float gB2 = greenCardB * greenCardB;
+  env += L_OLIVE      * (greenCardA * 0.72 + greenCardB * 0.66);
+  env += L_FOREST     * (greenCardA * 0.96 + greenCardB * 0.86);
+  env += L_LIME       * (gA2 * 0.78 + gB2 * 0.64);
+  env += L_LIGHT_LIME * (gA2 * gA2 * 0.42);
+
+  return env;
+}
+
+vec3 acesToneMap(vec3 x) {
+  return (x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14);
+}
+
+void main() {
+  if (uRingOpacity <= 0.001) {
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  float aspect = uResolution.x / max(uResolution.y, 1.0);
+  float centerY = aspect < 0.85 ? 0.474 : 0.468;
+  vec2 ringCenterPx = vec2(0.5 * uResolution.x, centerY * uResolution.y + uScrollOffsetPx);
+
+  float ringBasis = aspect >= 1.0
+    ? min(uResolution.y * 0.83, uResolution.x * 0.66)
+    : min(uResolution.y * 0.72, uResolution.x * 0.90);
+
+  float tubeScale = mix(0.64, 0.92, smoothstep(0.45, 0.95, aspect));
+  vec2 rp = (gl_FragCoord.xy - ringCenterPx) / max(ringBasis * 0.5, 1.0);
+
+  vec3 rd = normalize(uCamFwd * 2.42 + uCamRight * rp.x + uCamUp * rp.y);
+
+  float b = dot(uCamRo, rd);
+  float disc = b * b - (dot(uCamRo, uCamRo) - 2.7556);
+
+  vec2 xyAtZero = uCamRo.xy + rd.xy * (-uCamRo.z / rd.z);
+  float rAtZero = length(vec2(xyAtZero.x * 0.865, xyAtZero.y * 1.04));
+  bool mayHitRing = (disc > 0.0) && (rAtZero > 0.56);
+
+  if (!mayHitRing) {
+    vec2 cp = rp - uCausticCenter;
+    if (abs(cp.y) < 0.34 && abs(cp.x) < 1.1) {
+      vec2 cs = cp * vec2(2.6, 8.5);
+      float fc = exp(-dot(cs, cs));
+      if (fc > 0.012) {
+        vec3 cGlow = toSrgb(acesToneMap(L_LIME * fc * 0.08 + L_LIGHT_LIME * fc * fc * 0.14));
+        gl_FragColor = vec4(cGlow * 0.55 * uRingOpacity, 0.0);
+        return;
+      }
+    }
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  float sq = sqrt(disc);
+  float tMin = max(0.05, -b - sq);
+  float tMax = -b + sq;
+
+  float dist = tMin;
+  float minD = 1e5;
+  float minDistAt = tMin;
+  bool hit = false;
+  for (int i = 0; i < 28; i++) {
+    vec3 pos = uCamRo + rd * dist;
+    float d = mapGlass(pos, tubeScale);
+    if (d < minD) {
+      minD = d;
+      minDistAt = dist;
+    }
+    if (d < 0.0014) {
+      hit = true;
+      break;
+    }
+    dist += d;
+    if (dist > tMax || uResolution.x < 0.0) break;
+  }
+
+  float pxSize = (minDistAt / 2.42) * (2.0 / max(ringBasis, 1.0));
+  float coverage = hit ? 1.0 : (1.0 - smoothstep(0.0, pxSize * 1.85, minD));
+
+  if (coverage <= 0.002) {
+    vec2 cp = rp - uCausticCenter;
+    if (abs(cp.y) < 0.34 && abs(cp.x) < 1.1) {
+      vec2 cs = cp * vec2(2.6, 8.5);
+      float fc = exp(-dot(cs, cs));
+      if (fc > 0.012) {
+        vec3 cGlow = toSrgb(acesToneMap(L_LIME * fc * 0.08 + L_LIGHT_LIME * fc * fc * 0.14));
+        gl_FragColor = vec4(cGlow * 0.55 * uRingOpacity, 0.0);
+        return;
+      }
+    }
+    gl_FragColor = vec4(0.0);
+    return;
+  }
+
+  float hitDist = hit ? dist : minDistAt;
+  vec3 p1 = uCamRo + rd * hitDist;
+  p1 += rd * mapGlass(p1, tubeScale);
+
+  vec3 N1 = calcNormal(p1, tubeScale);
+  float NdotV = max(dot(-rd, N1), 0.0);
+
+  float om = 1.0 - NdotV;
+  float om2 = om * om;
+  float fresnel = 0.043 + 0.957 * (om2 * om2 * om);
+
+  const float IOR = 1.52;
+  vec3 rdIn = refract(rd, N1, 1.0 / IOR);
+
+  float thick = 0.016;
+  vec3 p2 = p1 + rdIn * thick;
+  float prevThick = thick;
+  for (int j = 0; j < 10; j++) {
+    float dIn = -mapGlass(p2, tubeScale);
+    if (dIn < 0.0022) {
+      float mid = 0.5 * (prevThick + thick);
+      thick = mapGlass(p1 + rdIn * mid, tubeScale) < 0.0
+        ? 0.5 * (mid + thick)
+        : 0.5 * (prevThick + mid);
+      p2 = p1 + rdIn * thick;
+      break;
+    }
+    prevThick = thick;
+    thick += max(dIn, 0.020);
+    p2 = p1 + rdIn * thick;
+    if (thick > 0.92 || uResolution.x < 0.0) break;
+  }
+
+  vec3 N2 = calcNormal(p2, tubeScale);
+  vec3 N2in = -N2;
+  float N2dotV = max(dot(-rdIn, N2in), 0.0);
+
+  vec3 rOut = refract(rdIn, N2in, 1.520);
+  bool tirG = dot(rOut, rOut) < 0.001;
+  vec3 tirDir = reflect(rdIn, N2in);
+  if (tirG) rOut = tirDir;
+
+  vec3 refractedEnv = evalStudioEnv(rOut);
+  float envLum = dot(refractedEnv, vec3(0.2126, 0.7152, 0.0722));
+  refractedEnv = mix(vec3(envLum), refractedEnv, 0.68);
+  float edgeDisp = pow(1.0 - N2dotV, 2.4) * 0.14;
+  refractedEnv *= vec3(1.0 - edgeDisp * 0.35, 1.0 + edgeDisp * 0.45, 1.0 - edgeDisp * 0.25);
+
+  vec3 absorption = exp(-thick * vec3(0.45, 0.10, 0.52));
+
+  float omB = 1.0 - N2dotV;
+  float omB2 = omB * omB;
+  float backFresnel = tirG ? 1.0 : (0.043 + 0.957 * (omB2 * omB2 * omB));
+  vec3 backRefl = tirG ? refractedEnv : evalStudioEnv(tirDir);
+
+  float ptrProx = uInteract > 0.001
+    ? exp(-dot(p1.xy - uRingPtr, p1.xy - uRingPtr) * 1.8) * uInteract
+    : 0.0;
+  float lensFocus = pow(1.0 - abs(dot(rdIn, N2)), 3.4) * smoothstep(0.14, 0.42, thick);
+
+  vec3 internalColor = mix(
+    L_BLACK * 0.8 + refractedEnv * 0.48,
+    backRefl * 0.86,
+    backFresnel * 0.84
+  ) * absorption;
+  internalColor += (L_FOREST * 0.38 + L_LIME * 0.30 + L_LIGHT_LIME * 0.20) * lensFocus * (1.0 + ptrProx * 0.35);
+
+  vec3 frontRefl = evalStudioEnv(reflect(rd, N1));
+
+  float sp1 = pow256(max(dot(N1, normalize(uL1 - rd)), 0.0));
+  float sp2 = pow256(max(dot(N1, normalize(uL2 - rd)), 0.0));
+  float sp3 = pow128(max(dot(N1, normalize(L_L3 - rd)), 0.0));
+  float spPtr = uInteract > 0.001
+    ? pow128(max(dot(N1, normalize(uLptr - rd)), 0.0)) * uInteract
+    : 0.0;
+  float spBack = pow128(max(dot(N2in, normalize(uL1 - rdIn)), 0.0)) * (1.0 - fresnel);
+
+  vec3 crispGlints =
+    vec3(1.0, 1.0, 0.99) * (sp1 * 4.8 + sp2 * 3.0 + sp3 * 2.0 + spPtr * 1.25)
+    + mix(vec3(1.0), L_LIGHT_LIME, 0.35) * (spBack * 1.25);
+
+  float transmittance = (1.0 - fresnel * 0.92) * (1.0 - backFresnel * 0.62) * exp(-thick * 0.95);
+  float bodyAlpha = clamp(1.0 - transmittance, 0.22, 0.96);
+
+  vec3 glassHdr = mix(internalColor, frontRefl, fresnel) + crispGlints;
+  vec3 glassSrgb = toSrgb(acesToneMap(glassHdr));
+
+  float specLum = clamp(dot(toSrgb(acesToneMap(frontRefl * fresnel + crispGlints)), vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+  float finalAlpha = clamp(max(bodyAlpha, specLum * 0.88), 0.0, 1.0);
+
+  float grazingAA = smoothstep(0.0, 0.14, NdotV);
+  float edgeMask = coverage * (0.35 + 0.65 * grazingAA) * uRingOpacity;
+
+  gl_FragColor = vec4(clamp(glassSrgb * finalAlpha * edgeMask, 0.0, 1.0), clamp(finalAlpha * edgeMask, 0.0, 1.0));
+}
+`;
+
+export function normalize3(
+  x: number,
+  y: number,
+  z: number,
+): [number, number, number] {
+  const len = Math.hypot(x, y, z) || 1;
+  return [x / len, y / len, z / len];
+}
+
+export interface RingUniformLocations {
+  aPosition: number;
+  uResolution: WebGLUniformLocation | null;
+  uPointer: WebGLUniformLocation | null;
+  uRingPtr: WebGLUniformLocation | null;
+  uVelocity: WebGLUniformLocation | null;
+  uInteract: WebGLUniformLocation | null;
+  uScrollOffsetPx: WebGLUniformLocation | null;
+  uRingOpacity: WebGLUniformLocation | null;
+  uCamRo: WebGLUniformLocation | null;
+  uCamFwd: WebGLUniformLocation | null;
+  uCamRight: WebGLUniformLocation | null;
+  uCamUp: WebGLUniformLocation | null;
+  uDrift: WebGLUniformLocation | null;
+  uTiltSC: WebGLUniformLocation | null;
+  uPhaseA: WebGLUniformLocation | null;
+  uPhaseB: WebGLUniformLocation | null;
+  uTwistBase: WebGLUniformLocation | null;
+  uEnvGlide: WebGLUniformLocation | null;
+  uL1: WebGLUniformLocation | null;
+  uL2: WebGLUniformLocation | null;
+  uLptr: WebGLUniformLocation | null;
+  uCausticCenter: WebGLUniformLocation | null;
+  uPtrScaled: WebGLUniformLocation | null;
+}
+
+export function getRingUniformLocations(
+  gl: WebGLRenderingContext,
+  program: WebGLProgram,
+): RingUniformLocations {
+  return {
+    aPosition: gl.getAttribLocation(program, "aPosition"),
+    uResolution: gl.getUniformLocation(program, "uResolution"),
+    uPointer: gl.getUniformLocation(program, "uPointer"),
+    uRingPtr: gl.getUniformLocation(program, "uRingPtr"),
+    uVelocity: gl.getUniformLocation(program, "uVelocity"),
+    uInteract: gl.getUniformLocation(program, "uInteract"),
+    uScrollOffsetPx: gl.getUniformLocation(program, "uScrollOffsetPx"),
+    uRingOpacity: gl.getUniformLocation(program, "uRingOpacity"),
+    uCamRo: gl.getUniformLocation(program, "uCamRo"),
+    uCamFwd: gl.getUniformLocation(program, "uCamFwd"),
+    uCamRight: gl.getUniformLocation(program, "uCamRight"),
+    uCamUp: gl.getUniformLocation(program, "uCamUp"),
+    uDrift: gl.getUniformLocation(program, "uDrift"),
+    uTiltSC: gl.getUniformLocation(program, "uTiltSC"),
+    uPhaseA: gl.getUniformLocation(program, "uPhaseA"),
+    uPhaseB: gl.getUniformLocation(program, "uPhaseB"),
+    uTwistBase: gl.getUniformLocation(program, "uTwistBase"),
+    uEnvGlide: gl.getUniformLocation(program, "uEnvGlide"),
+    uL1: gl.getUniformLocation(program, "uL1"),
+    uL2: gl.getUniformLocation(program, "uL2"),
+    uLptr: gl.getUniformLocation(program, "uLptr"),
+    uCausticCenter: gl.getUniformLocation(program, "uCausticCenter"),
+    uPtrScaled: gl.getUniformLocation(program, "uPtrScaled"),
+  };
+}
+
+export function uploadRingFrameUniforms(
+  gl: WebGLRenderingContext,
+  loc: RingUniformLocations,
+  state: {
+    width: number;
+    height: number;
+    elapsed: number;
+    px: number;
+    py: number;
+    ringPtrX: number;
+    ringPtrY: number;
+    velX: number;
+    velY: number;
+    interact: number;
+    scrollOffsetPx: number;
+    opacity: number;
+  },
+): void {
+  const t = state.elapsed + 10.6;
+  const px = state.px;
+  const py = state.py;
+  const inter = state.interact < 0.0005 ? 0 : state.interact;
+
+  const roX = px * 0.085;
+  const roY = py * 0.065;
+  const roZ = 3.25 - 0.02 * inter;
+  const fwd = normalize3(-roX, -roY, -roZ);
+  const right = normalize3(-fwd[2], 0, fwd[0]);
+  const upX = right[1] * fwd[2] - right[2] * fwd[1];
+  const upY = right[2] * fwd[0] - right[0] * fwd[2];
+  const upZ = right[0] * fwd[1] - right[1] * fwd[0];
+
+  const driftX = 0.005 * Math.cos(t * 0.27) + px * 0.024;
+  const driftY = 0.012 * Math.sin(t * 0.37) + py * 0.02;
+  const tiltY = px * 0.095 + 0.03 * Math.sin(t * 0.22);
+  const tiltX = -py * 0.085 + 0.024 * Math.cos(t * 0.18);
+
+  const glideA = Math.sin(t * 0.22) * 0.13 + px * 0.14;
+  const glideB = Math.cos(t * 0.18) * 0.11 + py * 0.12;
+  const l1 = normalize3(
+    -0.46 + Math.sin(t * 0.19) * 0.06 + px * 0.14,
+    0.76 + py * 0.09,
+    0.46,
+  );
+  const l2 = normalize3(
+    0.74 - px * 0.1,
+    0.22 + Math.cos(t * 0.16) * 0.06 + py * 0.1,
+    0.62,
+  );
+  const lptr =
+    inter > 0 ? normalize3(px * 0.95, py * 0.85, 0.84) : ([0, 0, 1] as const);
+
+  gl.uniform2f(loc.uResolution, state.width, state.height);
+  gl.uniform2f(loc.uPointer, px, py);
+  gl.uniform2f(loc.uRingPtr, state.ringPtrX, state.ringPtrY);
+  gl.uniform2f(loc.uVelocity, state.velX, state.velY);
+  gl.uniform1f(loc.uInteract, inter);
+  gl.uniform1f(loc.uScrollOffsetPx, state.scrollOffsetPx);
+  gl.uniform1f(loc.uRingOpacity, state.opacity);
+  gl.uniform3f(loc.uCamRo, roX, roY, roZ);
+  gl.uniform3f(loc.uCamFwd, fwd[0], fwd[1], fwd[2]);
+  gl.uniform3f(loc.uCamRight, right[0], right[1], right[2]);
+  gl.uniform3f(loc.uCamUp, upX, upY, upZ);
+  gl.uniform2f(loc.uDrift, driftX, driftY);
+  gl.uniform4f(
+    loc.uTiltSC,
+    Math.cos(tiltY),
+    Math.sin(tiltY),
+    Math.cos(tiltX),
+    Math.sin(tiltX),
+  );
+  gl.uniform4f(loc.uPhaseA, t * 0.19, t * 0.13, t * 0.11, t * 0.16);
+  gl.uniform4f(loc.uPhaseB, t * 0.12, t * 0.15, t * 0.1, t * 0.14);
+  gl.uniform1f(loc.uTwistBase, 0.2 * Math.sin(t * 0.17));
+  gl.uniform4f(loc.uEnvGlide, glideA, glideB, t * 0.2, t * 0.16);
+  gl.uniform3f(loc.uL1, l1[0], l1[1], l1[2]);
+  gl.uniform3f(loc.uL2, l2[0], l2[1], l2[2]);
+  gl.uniform3f(loc.uLptr, lptr[0], lptr[1], lptr[2]);
+  gl.uniform2f(loc.uCausticCenter, 0.02 * Math.sin(t * 0.24) + px * 0.05, -0.94);
+  gl.uniform2f(loc.uPtrScaled, state.ringPtrX * 0.865, state.ringPtrY * 1.04);
+}

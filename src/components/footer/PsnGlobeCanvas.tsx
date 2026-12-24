@@ -1,16 +1,15 @@
 "use client";
 
 /**
- * Interactive 3D dotted WebGL Globe extracted and adapted directly from Motion
+ * Seamless interactive 3D dotted WebGL Globe adapted directly from Motion
  * Brew's `GlobeCard` (`globe-card`, MIT License, Copyright (c) 2026 Md Eftakher).
  *
- * Adapted for PSN Studio's signature footer centerpiece:
+ * Adapted for PSN Studio's borderless footer environment (`#030903`):
  * - Natural Earth 360x180 land mask & 22,000-point Fibonacci sphere land grid.
- * - PSN deep forest-green (`#071607` / `#0a1d0a`), botanical sage-ivory land
- *   dots, and restrained signature lime (`#B7FF00` / `#D5FF69`) hub markers and
- *   great-circle arcs (zero purple/blue palette, zero invented people avatars).
+ * - PSN deep forest core (`#091a09`), crisp sage-ivory land dots, and subtle
+ *   lime (`#B7FF00` / `#D5FF69`) hub markers and great-circle arcs.
  * - Full off-screen RAF halt via IntersectionObserver so background CPU/GPU
- *   usage drops to zero whenever the footer is scrolled out of view.
+ *   usage drops to zero when scrolled away.
  * - Complete WebGL geometry, material, texture, and renderer cleanup on unmount.
  * - `prefers-reduced-motion` renders a crisp, stationary globe with settled arcs.
  */
@@ -61,10 +60,10 @@ function canvasTexture(
 }
 
 const dotTexture = () =>
-  canvasTexture(64, 64, (g) => {
+  canvasTexture(32, 32, (g) => {
     g.fillStyle = "#ffffff";
     g.beginPath();
-    g.arc(32, 32, 26, 0, Math.PI * 2);
+    g.arc(16, 16, 13, 0, Math.PI * 2);
     g.fill();
   });
 
@@ -72,7 +71,7 @@ const glowTexture = (color: string, inner = 0.0) =>
   canvasTexture(128, 128, (g) => {
     const grad = g.createRadialGradient(64, 64, 64 * inner, 64, 64, 64);
     grad.addColorStop(0, color);
-    grad.addColorStop(1, "rgba(7,22,7,0)");
+    grad.addColorStop(1, "rgba(3,9,3,0)");
     g.fillStyle = grad;
     g.fillRect(0, 0, 128, 128);
   });
@@ -106,9 +105,13 @@ export function PsnGlobeCanvas({
 }: PsnGlobeCanvasProps) {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const settingsRef = React.useRef({ turn, arcs, still, hubs });
+  const loopControlRef = React.useRef<{
+    syncStill: (nextStill: boolean) => void;
+  } | null>(null);
 
   React.useEffect(() => {
     settingsRef.current = { turn, arcs, still, hubs };
+    loopControlRef.current?.syncStill(still);
   }, [turn, arcs, still, hubs]);
 
   const pointerRef = React.useRef({
@@ -138,41 +141,41 @@ export function PsnGlobeCanvas({
       return;
     }
 
-    const maxDpr = window.innerWidth < 768 ? 1.5 : 2;
+    const maxDpr = 1.5;
     renderer.setPixelRatio(Math.min(maxDpr, window.devicePixelRatio || 1));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.domElement.style.display = "block";
     host.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(31, 1, 0.1, 50);
-    camera.position.set(0, 0, 3.62);
+    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
+    camera.position.set(0, 0, 3.08);
 
-    // Sculptural rising hemisphere positioning (prominent editorial framing)
+    // Monumental rising hemisphere anchored cleanly in the continuous #030903 field
     const pivot = new THREE.Group();
-    pivot.position.set(0, -0.74, 0);
+    pivot.position.set(0, -0.62, 0);
     scene.add(pivot);
 
     const tilt = new THREE.Group();
-    tilt.rotation.x = 0.34;
+    tilt.rotation.x = 0.32;
     pivot.add(tilt);
 
     const globe = new THREE.Group();
-    globe.rotation.y = -0.85;
+    globe.rotation.y = -0.92;
     tilt.add(globe);
 
-    // Controlled botanical studio lighting — soft highlights, zero neon blowout
-    scene.add(new THREE.AmbientLight(0xeef5e4, 0.65));
-    const keyLight = new THREE.DirectionalLight(0xf4f5f0, 1.4);
+    // Studio rim lighting for clean dark-forest dimensionality
+    scene.add(new THREE.AmbientLight(0xeef5e4, 0.72));
+    const keyLight = new THREE.DirectionalLight(0xf4f5f0, 1.45);
     keyLight.position.set(-2.4, 3.2, 4.2);
     scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xb7ff00, 0.55);
-    rimLight.position.set(2.8, 1.4, -2.2);
+    const rimLight = new THREE.DirectionalLight(0xb7ff00, 0.62);
+    rimLight.position.set(2.8, 1.6, -2.0);
     scene.add(rimLight);
 
-    // Restrained forest-lime atmospheric rim halo behind the sphere
-    const haloTex = glowTexture("rgba(183, 255, 0, 0.11)", 0.58);
+    // Subtle botanical atmospheric halo behind the sphere
+    const haloTex = glowTexture("rgba(183, 255, 0, 0.12)", 0.56);
     const halo = new THREE.Sprite(
       new THREE.SpriteMaterial({
         map: haloTex,
@@ -180,23 +183,23 @@ export function PsnGlobeCanvas({
         depthWrite: false,
       }),
     );
-    halo.scale.set(2.45, 2.45, 1);
+    halo.scale.set(2.5, 2.5, 1);
     halo.renderOrder = -1;
     pivot.add(halo);
 
-    // Matte deep forest-green sphere core
+    // Matte deep forest-green sphere body (48x48 keeps silhouette silky at ~55% fewer triangles)
     const sphere = new THREE.Mesh(
-      new THREE.SphereGeometry(0.992, 72, 72),
-      new THREE.MeshLambertMaterial({ color: 0x0b1f0b }),
+      new THREE.SphereGeometry(0.992, 48, 48),
+      new THREE.MeshLambertMaterial({ color: 0x091b09 }),
     );
     globe.add(sphere);
 
-    // Subtle latitude/longitude architectural equator ring
-    const ringGeo = new THREE.RingGeometry(1.018, 1.021, 128);
+    // Subtle architectural equator hairline
+    const ringGeo = new THREE.RingGeometry(1.018, 1.021, 96);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xd5ff69,
       transparent: true,
-      opacity: 0.12,
+      opacity: 0.13,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -204,9 +207,9 @@ export function PsnGlobeCanvas({
     equatorRing.rotation.x = Math.PI / 2;
     globe.add(equatorRing);
 
-    // Natural Earth Fibonacci sphere land dots
+    // Natural Earth Fibonacci sphere land dots (14,000 points -> ~3,900 crisp land dots)
     const pts: number[] = [];
-    const N = 22000;
+    const N = 14000;
     const golden = Math.PI * (3 - Math.sqrt(5));
     for (let i = 0; i < N; i++) {
       const y = 1 - (i / (N - 1)) * 2;
@@ -225,18 +228,18 @@ export function PsnGlobeCanvas({
     const dots = new THREE.Points(
       dotsGeo,
       new THREE.PointsMaterial({
-        color: 0xb5c9ae,
-        size: 0.019,
+        color: 0xd4e5cc,
+        size: 0.024,
         map: dotTex,
         transparent: true,
-        alphaTest: 0.4,
-        opacity: 0.9,
+        alphaTest: 0.38,
+        opacity: 0.94,
         sizeAttenuation: true,
       }),
     );
     globe.add(dots);
 
-    // Subtle PSN lime hub pins on global creative cities
+    // Crisp PSN lime markers at global creative hubs
     const cityGeo = new THREE.BufferGeometry();
     const cityPos: number[] = [];
     const cityCol: number[] = [];
@@ -254,11 +257,11 @@ export function PsnGlobeCanvas({
     const cities = new THREE.Points(
       cityGeo,
       new THREE.PointsMaterial({
-        size: 0.042,
+        size: 0.046,
         map: dotTex,
         vertexColors: true,
         transparent: true,
-        alphaTest: 0.38,
+        alphaTest: 0.36,
         sizeAttenuation: true,
       }),
     );
@@ -267,19 +270,37 @@ export function PsnGlobeCanvas({
     const cometTexLime = glowTexture("rgba(183, 255, 0, 0.95)", 0.08);
     const cometTexSoft = glowTexture("rgba(213, 255, 105, 0.9)", 0.08);
 
-    // Restrained great-circle creative connection arcs
     const flights: Flight[] = [];
-    const launch = (now: number, settled = false) => {
+    const launch = (now: number, settled = false, ageOffset = 0) => {
       const list = settingsRef.current.hubs;
       if (list.length < 2) return;
-      const a = list[Math.floor(Math.random() * list.length)]!;
-      let b = a;
-      while (b === a) b = list[Math.floor(Math.random() * list.length)]!;
 
-      const va = toVec(a.lat, a.lon);
-      const vb = toVec(b.lat, b.lon);
-      const angle = va.angleTo(vb);
-      const lift = 0.08 + 0.34 * (angle / Math.PI);
+      // Pick moderate-distance pairs (0.45..1.85 rad) so orbital arcs hug the
+      // visible hemisphere gracefully instead of shooting wildly into dark space.
+      let a = list[Math.floor(Math.random() * list.length)]!;
+      let b = a;
+      let va = toVec(a.lat, a.lon);
+      let vb = va;
+      let angle = 0;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        const candA = list[Math.floor(Math.random() * list.length)]!;
+        const candB = list[Math.floor(Math.random() * list.length)]!;
+        if (candA === candB) continue;
+        const vecA = toVec(candA.lat, candA.lon);
+        const vecB = toVec(candB.lat, candB.lon);
+        const ang = vecA.angleTo(vecB);
+        if (ang >= 0.45 && ang <= 1.85) {
+          a = candA;
+          b = candB;
+          va = vecA;
+          vb = vecB;
+          angle = ang;
+          break;
+        }
+      }
+      if (a === b) return;
+
+      const lift = 0.045 + 0.14 * (angle / Math.PI);
       const s = Math.max(1e-4, Math.sin(angle));
 
       const path: THREE.Vector3[] = [];
@@ -304,6 +325,7 @@ export function PsnGlobeCanvas({
           color: arcHex,
           transparent: true,
           opacity: 0.72,
+          depthTest: true,
         }),
       );
       globe.add(line);
@@ -313,9 +335,10 @@ export function PsnGlobeCanvas({
           map: b.accent === "soft-lime" ? cometTexSoft : cometTexLime,
           transparent: true,
           depthWrite: false,
+          depthTest: true,
         }),
       );
-      comet.scale.set(0.11, 0.11, 1);
+      comet.scale.set(0.072, 0.072, 1);
       comet.visible = false;
       globe.add(comet);
 
@@ -342,7 +365,7 @@ export function PsnGlobeCanvas({
         comet,
         rings,
         path,
-        born: settled ? now - DRAW - 0.4 : now,
+        born: settled ? now - DRAW - 0.4 : now - ageOffset,
       });
     };
 
@@ -367,9 +390,16 @@ export function PsnGlobeCanvas({
       renderer.domElement.style.height = "100%";
       const aspect = size.w / size.h;
       camera.aspect = aspect;
-      // Keep the globe commanding and unclipped on both wide desktop and narrower mobile cards
-      camera.position.z = aspect < 1 ? 4.35 : 3.55;
-      pivot.position.y = aspect < 1 ? -0.66 : -0.74;
+      if (aspect >= 1.6) {
+        camera.position.z = 3.05;
+        pivot.position.y = -0.62;
+      } else if (aspect >= 1.1) {
+        camera.position.z = 3.4;
+        pivot.position.y = -0.6;
+      } else {
+        camera.position.z = 3.9;
+        pivot.position.y = -0.56;
+      }
       camera.updateProjectionMatrix();
       if (settingsRef.current.still) {
         renderer.render(scene, camera);
@@ -382,17 +412,22 @@ export function PsnGlobeCanvas({
     if (settingsRef.current.still) {
       for (let i = 0; i < settingsRef.current.arcs; i++) launch(0, true);
       renderer.render(scene, camera);
+    } else {
+      // Seed two calm arcs immediately so live connections are visible on arrival
+      launch(0, false, 1.35);
+      launch(0, false, 0.55);
     }
 
     let visible = true;
+    let tabVisible = typeof document === "undefined" ? true : !document.hidden;
     let raf = 0;
     let last = performance.now();
     let elapsed = 0;
-    let nextLaunch = 0.35;
+    let nextLaunch = 0.6;
     const easeOut = (t: number) => 1 - (1 - t) ** 3;
 
     const frame = () => {
-      if (!visible) {
+      if (!visible || !tabVisible) {
         raf = 0;
         return;
       }
@@ -422,9 +457,9 @@ export function PsnGlobeCanvas({
 
         const lean = p.inside && !p.dragging ? 1 : 0;
         pivot.rotation.y +=
-          (p.x * 0.22 * lean - pivot.rotation.y) * Math.min(1, dt * 3.6);
+          (p.x * 0.2 * lean - pivot.rotation.y) * Math.min(1, dt * 3.6);
         pivot.rotation.x +=
-          (p.y * 0.1 * lean - pivot.rotation.x) * Math.min(1, dt * 3.6);
+          (p.y * 0.08 * lean - pivot.rotation.x) * Math.min(1, dt * 3.6);
 
         if (now >= nextLaunch && flights.length < s.arcs) {
           launch(now);
@@ -488,34 +523,69 @@ export function PsnGlobeCanvas({
     };
 
     const startLoop = () => {
-      if (raf || !visible) return;
+      if (raf || !visible || !tabVisible || settingsRef.current.still) return;
       last = performance.now();
       raf = requestAnimationFrame(frame);
     };
 
+    const stopLoop = () => {
+      if (!raf) return;
+      cancelAnimationFrame(raf);
+      raf = 0;
+    };
+
+    loopControlRef.current = {
+      syncStill: (nextStill: boolean) => {
+        if (nextStill) {
+          stopLoop();
+          renderer.render(scene, camera);
+        } else {
+          startLoop();
+        }
+      },
+    };
+
+    const onVisibilityChange = () => {
+      tabVisible = !document.hidden;
+      if (!tabVisible) {
+        stopLoop();
+      } else if (visible) {
+        if (settingsRef.current.still) {
+          renderer.render(scene, camera);
+        } else {
+          startLoop();
+        }
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
     const io = new IntersectionObserver(
       ([entry]) => {
         visible = !!entry?.isIntersecting;
-        if (visible) {
+        if (visible && tabVisible) {
           if (settingsRef.current.still) {
             renderer.render(scene, camera);
           } else {
             startLoop();
           }
-        } else if (raf) {
-          cancelAnimationFrame(raf);
-          raf = 0;
+        } else {
+          stopLoop();
         }
       },
       { threshold: 0.01 },
     );
     io.observe(host);
 
+    // Render one clean first frame immediately and trigger GPU opacity entrance without React re-render
+    renderer.render(scene, camera);
+    const fadeRaf = requestAnimationFrame(() => {
+      host.style.opacity = "1";
+    });
+
     if (!settingsRef.current.still) {
       startLoop();
     }
 
-    // Smooth drag-to-spin interaction with momentum
     const local = (e: PointerEvent) => {
       const r = host.getBoundingClientRect();
       return {
@@ -568,9 +638,12 @@ export function PsnGlobeCanvas({
     host.addEventListener("pointercancel", onUp);
 
     return () => {
-      if (raf) cancelAnimationFrame(raf);
+      cancelAnimationFrame(fadeRaf);
+      loopControlRef.current = null;
+      stopLoop();
       ro.disconnect();
       io.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       host.removeEventListener("pointerenter", onEnter);
       host.removeEventListener("pointerleave", onLeave);
       host.removeEventListener("pointerdown", onDown);
@@ -601,7 +674,8 @@ export function PsnGlobeCanvas({
       ref={hostRef}
       aria-hidden="true"
       data-footer-globe-canvas
-      className="absolute inset-0 cursor-grab touch-none active:cursor-grabbing"
+      style={still ? { opacity: 1 } : undefined}
+      className="absolute inset-0 cursor-grab touch-none opacity-0 transition-opacity duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] active:cursor-grabbing motion-reduce:opacity-100 motion-reduce:transition-none"
     />
   );
 }

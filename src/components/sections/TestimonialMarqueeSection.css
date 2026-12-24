@@ -50,7 +50,8 @@
     will-change: auto;
   }
 
-  [data-marquee-duplicate="true"] {
+  [data-marquee-duplicate="true"],
+  [data-testimonial-primary="false"] {
     display: none !important;
   }
 

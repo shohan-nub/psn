@@ -1,0 +1,355 @@
+import { execFile, spawn } from "node:child_process";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export type BinarySource = "env" | "system" | "bundled" | "missing";
+
+export interface ResolvedBinary {
+  path: string | null;
+  source: BinarySource;
+}
+
+export interface FfmpegDiagnostics {
+  ffmpeg: ResolvedBinary & { version: string | null };
+  ffprobe: ResolvedBinary & { version: string | null };
+  ready: boolean;
+}
+
+export interface VideoProbeInfo {
+  durationSec: number | null;
+  width: number | null;
+  height: number | null;
+  codec: string | null;
+}
+
+const WINDOWS_FFMPEG_DIRS = [
+  "C:/ffmpeg/bin",
+  "C:/Program Files/ffmpeg/bin",
+  "C:/ProgramData/chocolatey/bin",
+  process.env.LOCALAPPDATA
+    ? path.join(process.env.LOCALAPPDATA, "Microsoft/WinGet/Links")
+    : "",
+  process.env.USERPROFILE
+    ? path.join(process.env.USERPROFILE, "scoop/shims")
+    : "",
+].filter(Boolean);
+
+async function findInPath(binaryName: "ffmpeg" | "ffprobe"): Promise<string | null> {
+  const cmd = process.platform === "win32" ? "where.exe" : "which";
+  try {
+    const { stdout } = await execFileAsync(cmd, [binaryName], {
+      timeout: 3000,
+      windowsHide: true,
+    });
+    const firstLine = stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0 && fs.existsSync(line));
+    return firstLine ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function getBundledBinaryPath(binaryName: "ffmpeg" | "ffprobe"): string | null {
+  try {
+    const req = createRequire(import.meta.url);
+    if (binaryName === "ffmpeg") {
+      const mod = req("ffmpeg-static") as string | { default?: string } | null;
+      const candidate = typeof mod === "string" ? mod : mod?.default ?? null;
+      if (candidate && fs.existsSync(candidate)) return candidate;
+    } else {
+      const mod = req("ffprobe-static") as { path?: string } | null;
+      if (mod?.path && fs.existsSync(mod.path)) return mod.path;
+    }
+  } catch {
+    // ignore if package not available
+  }
+
+  // Fallback check directly inside node_modules if bundler rewrote __dirname
+  const cwd = process.cwd();
+  if (binaryName === "ffmpeg") {
+    const fallback = path.join(
+      cwd,
+      "node_modules",
+      "ffmpeg-static",
+      process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg",
+    );
+    if (fs.existsSync(fallback)) return fallback;
+  } else {
+    const archDir = process.arch === "arm64" ? "arm64" : "x64";
+    const platDir = process.platform === "win32" ? "win32" : process.platform;
+    const fallback = path.join(
+      cwd,
+      "node_modules",
+      "ffprobe-static",
+      "bin",
+      platDir,
+      archDir,
+      process.platform === "win32" ? "ffprobe.exe" : "ffprobe",
+    );
+    if (fs.existsSync(fallback)) return fallback;
+  }
+
+  return null;
+}
+
+export async function resolveBinary(
+  binaryName: "ffmpeg" | "ffprobe",
+): Promise<ResolvedBinary> {
+  const envVar =
+    binaryName === "ffmpeg"
+      ? process.env.FFMPEG_PATH?.trim()
+      : process.env.FFPROBE_PATH?.trim();
+
+  if (envVar && fs.existsSync(envVar)) {
+    return { path: envVar, source: "env" };
+  }
+
+  const fromPath = await findInPath(binaryName);
+  if (fromPath) {
+    return { path: fromPath, source: "system" };
+  }
+
+  const exeName = process.platform === "win32" ? `${binaryName}.exe` : binaryName;
+  for (const dir of WINDOWS_FFMPEG_DIRS) {
+    const candidate = path.join(dir, exeName);
+    if (fs.existsSync(candidate)) {
+      return { path: candidate, source: "system" };
+    }
+  }
+
+  const bundled = getBundledBinaryPath(binaryName);
+  if (bundled) {
+    return { path: bundled, source: "bundled" };
+  }
+
+  return { path: null, source: "missing" };
+}
+
+async function readBinaryVersion(binPath: string | null): Promise<string | null> {
+  if (!binPath) return null;
+  try {
+    const { stdout } = await execFileAsync(binPath, ["-version"], {
+      timeout: 4000,
+      windowsHide: true,
+    });
+    const firstLine = stdout.split(/\r?\n/)[0]?.trim();
+    return firstLine || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function getFfmpegDiagnostics(): Promise<FfmpegDiagnostics> {
+  const [ffmpeg, ffprobe] = await Promise.all([
+    resolveBinary("ffmpeg"),
+    resolveBinary("ffprobe"),
+  ]);
+
+  const [ffmpegVersion, ffprobeVersion] = await Promise.all([
+    readBinaryVersion(ffmpeg.path),
+    readBinaryVersion(ffprobe.path),
+  ]);
+
+  return {
+    ffmpeg: { ...ffmpeg, version: ffmpegVersion },
+    ffprobe: { ...ffprobe, version: ffprobeVersion },
+    ready: Boolean(ffmpeg.path && ffprobe.path),
+  };
+}
+
+export async function probeVideoFile(absPath: string): Promise<VideoProbeInfo> {
+  const ffprobe = await resolveBinary("ffprobe");
+  if (!ffprobe.path) {
+    throw new Error(
+      "FFprobe binary not found. Install native FFmpeg/FFprobe on Windows or set FFPROBE_PATH in .env.local.",
+    );
+  }
+
+  const { stdout } = await execFileAsync(
+    ffprobe.path,
+    [
+      "-v",
+      "error",
+      "-print_format",
+      "json",
+      "-show_format",
+      "-show_streams",
+      absPath,
+    ],
+    {
+      timeout: 30_000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    },
+  );
+
+  const parsed = JSON.parse(stdout) as {
+    format?: { duration?: string };
+    streams?: Array<{
+      codec_type?: string;
+      codec_name?: string;
+      width?: number;
+      height?: number;
+      duration?: string;
+    }>;
+  };
+
+  const videoStream = parsed.streams?.find((s) => s.codec_type === "video");
+  const rawDuration = videoStream?.duration ?? parsed.format?.duration;
+  const durationNum = rawDuration ? Number.parseFloat(rawDuration) : Number.NaN;
+
+  return {
+    durationSec:
+      Number.isFinite(durationNum) && durationNum > 0
+        ? Math.round(durationNum * 1000) / 1000
+        : null,
+    width:
+      typeof videoStream?.width === "number" && videoStream.width > 0
+        ? videoStream.width
+        : null,
+    height:
+      typeof videoStream?.height === "number" && videoStream.height > 0
+        ? videoStream.height
+        : null,
+    codec: videoStream?.codec_name ?? null,
+  };
+}
+
+export async function transcodeVideoForWeb(params: {
+  inputAbsPath: string;
+  outputAbsPath: string;
+  posterAbsPath: string;
+  originalDurationSec: number | null;
+  maxClipSeconds: number;
+  onProgress?: (percent: number) => void;
+}): Promise<{
+  targetDurationSec: number;
+  processedProbe: VideoProbeInfo;
+}> {
+  const ffmpeg = await resolveBinary("ffmpeg");
+  if (!ffmpeg.path) {
+    throw new Error(
+      "FFmpeg binary not found. Install native FFmpeg on Windows or set FFMPEG_PATH in .env.local.",
+    );
+  }
+
+  const targetDurationSec =
+    params.originalDurationSec && params.originalDurationSec > 0
+      ? Math.min(params.originalDurationSec, params.maxClipSeconds)
+      : params.maxClipSeconds;
+
+  const ffmpegArgs = [
+    "-y",
+    "-i",
+    params.inputAbsPath,
+    "-t",
+    targetDurationSec.toFixed(3),
+    "-an",
+    "-c:v",
+    "libx264",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "23",
+    "-pix_fmt",
+    "yuv420p",
+    "-vf",
+    "scale='min(1920,iw)':-2",
+    "-movflags",
+    "+faststart",
+    "-progress",
+    "pipe:1",
+    "-nostats",
+    params.outputAbsPath,
+  ];
+
+  await new Promise<void>((resolve, reject) => {
+    const child = spawn(/*turbopackIgnore: true*/ ffmpeg.path!, ffmpegArgs, {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stderrBuf = "";
+    let lastReported = 5;
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      const text = chunk.toString("utf8");
+      for (const line of text.split(/\r?\n/)) {
+        if (line.startsWith("out_time_us=")) {
+          const micro = Number.parseInt(line.slice("out_time_us=".length), 10);
+          if (Number.isFinite(micro) && targetDurationSec > 0) {
+            const pct = Math.min(
+              88,
+              Math.max(
+                5,
+                Math.round((micro / (targetDurationSec * 1_000_000)) * 88),
+              ),
+            );
+            if (pct - lastReported >= 8) {
+              lastReported = pct;
+              params.onProgress?.(pct);
+            }
+          }
+        }
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderrBuf += chunk.toString("utf8");
+      if (stderrBuf.length > 8192) {
+        stderrBuf = stderrBuf.slice(-8192);
+      }
+    });
+
+    child.on("error", (err) => {
+      reject(new Error(`Failed to spawn FFmpeg: ${err.message}`));
+    });
+
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `FFmpeg exited with code ${code}: ${stderrBuf.trim().slice(-400)}`,
+          ),
+        );
+      }
+    });
+  });
+
+  params.onProgress?.(92);
+
+  // Extract poster thumbnail from the optimized clip
+  const posterTimestamp = Math.min(1, Math.max(0, targetDurationSec * 0.25));
+  await execFileAsync(
+    ffmpeg.path,
+    [
+      "-y",
+      "-ss",
+      posterTimestamp.toFixed(2),
+      "-i",
+      params.outputAbsPath,
+      "-frames:v",
+      "1",
+      "-q:v",
+      "3",
+      params.posterAbsPath,
+    ],
+    {
+      timeout: 30_000,
+      windowsHide: true,
+    },
+  );
+
+  params.onProgress?.(98);
+
+  const processedProbe = await probeVideoFile(params.outputAbsPath);
+  return { targetDurationSec, processedProbe };
+}

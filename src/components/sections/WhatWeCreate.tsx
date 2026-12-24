@@ -3,6 +3,9 @@
 import * as React from "react";
 import { useRef } from "react";
 import dynamic from "next/dynamic";
+import { CmsMediaView } from "@/components/cms/CmsMediaView";
+import type { SpatialItem } from "@/components/spatial-gallery";
+import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import {
   PRISM_COVER_EVENT,
   PSN_GSAP_EASE,
@@ -41,12 +44,16 @@ function MatteGlassTextCard({
   title,
   description,
   dataAttr,
+  media = null,
+  slotKey,
   className = "",
 }: {
   num: "01" | "03";
   title: string;
   description: string;
   dataAttr: "left" | "right";
+  media?: ResolvedSlotMedia | null;
+  slotKey: string;
   className?: string;
 }) {
   return (
@@ -54,6 +61,22 @@ function MatteGlassTextCard({
       data-side-card={dataAttr}
       className={`matte-glass-card relative flex flex-col justify-between overflow-hidden rounded-[28px] p-8 sm:rounded-[32px] sm:p-9 lg:p-10 xl:p-11 ${className}`}
     >
+      {/* Optional CMS-managed background image or looping video */}
+      {media && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 -z-20 overflow-hidden"
+        >
+          <CmsMediaView
+            media={media}
+            alt={title}
+            data-cms-slot={`what_we_create.${slotKey}`}
+            className="size-full object-cover opacity-55"
+          />
+          <div className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#030903]/45 via-[#071607]/55 to-[#030903]/88" />
+        </div>
+      )}
+
       {/* Fine satin frosted micro-grain (direct low-opacity overlay avoids
           per-frame mix-blend backdrop readback over animated PrismFlow) */}
       <div
@@ -93,11 +116,13 @@ function SpatialGalleryInterior({
   desktopScaled = false,
   mounted = true,
   paused = false,
+  items,
   className = "",
 }: {
   desktopScaled?: boolean;
   mounted?: boolean;
   paused?: boolean;
+  items?: SpatialItem[];
   className?: string;
 }) {
   return (
@@ -121,6 +146,7 @@ function SpatialGalleryInterior({
       >
         {mounted && (
           <SpatialGallery
+            items={items && items.length > 0 ? items : undefined}
             theme="ash"
             paused={paused}
             interactive={false}
@@ -157,34 +183,114 @@ function SpatialGalleryInterior({
 }
 
 /**
- * Monumental editorial title lockup: "Creative Craft, Engineered to Perform."
- * Space Grotesk primary display + Playfair Display Italic #B7FF00 highlight on "Perform."
+ * Architectural editorial bridge lockup: "Creative Craft, Engineered to Perform."
+ * Uses line-by-line overflow-masked typography in Space Grotesk paired with
+ * Playfair Display Italic on "Perform." accented by a crisp `#B7FF00` baseline
+ * sweep, framed cleanly by minimal top and bottom structural hairlines so the
+ * transition bridges SpatialGallery directly into the Capabilities grid with
+ * zero empty-feeling void.
  */
 function CinematicTitleCopy({
   id,
+  revealed = true,
+  scrubbed = false,
   className = "",
 }: {
   id?: string;
+  /** Used on mobile/tablet pure CSS reveal (`scrubbed = false`). */
+  revealed?: boolean;
+  /** When true (desktop GSAP scrubbed), GSAP drives line masks & hairlines directly. */
+  scrubbed?: boolean;
   className?: string;
 }) {
+  const cssLine = (delayClass: string) =>
+    scrubbed
+      ? ""
+      : `transition-[transform,opacity] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${delayClass} ${
+          revealed ? "translate-y-0 opacity-100" : "translate-y-[108%] opacity-0"
+        }`;
+
+  const cssRule = scrubbed
+    ? ""
+    : `transition-transform duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+        revealed ? "scale-x-100" : "scale-x-0"
+      }`;
+
   return (
-    <h2
-      id={id}
-      className={`max-w-[16ch] text-balance font-display text-[clamp(2.2rem,5.4vw,5.1rem)] font-semibold leading-[1.03] tracking-[-0.04em] text-[#030903] ${className}`}
+    <div
+      data-creative-bridge
+      className={`mx-auto flex w-full max-w-[1060px] flex-col items-center text-center ${className}`}
     >
-      Creative Craft,{" "}
-      <span className="block sm:inline">Engineered to </span>
-      <span
-        data-perform-word
-        className="inline-block pr-[0.06em] font-serif font-semibold italic tracking-[-0.02em] text-[#B7FF00] [text-shadow:0_1px_1px_rgb(20_45_11/0.46),0_3px_18px_rgb(20_45_11/0.16)]"
+      {/* Subtle architectural top bridge hairline */}
+      <div
+        data-bridge-rule-top
+        aria-hidden="true"
+        className={`mb-5 h-px w-full max-w-[440px] origin-center bg-gradient-to-r from-transparent via-[#071607]/20 to-transparent sm:mb-6 sm:max-w-[560px] ${cssRule}`}
+      />
+
+      <h2
+        id={id}
+        className="font-display text-[clamp(2.2rem,5.2vw,4.85rem)] font-semibold leading-[1.05] tracking-[-0.04em] text-[#071607]"
       >
-        Perform.
-      </span>
-    </h2>
+        {/* Line 1 — Masked editorial reveal */}
+        <span className="block overflow-hidden pb-[0.06em]">
+          <span
+            data-bridge-line="1"
+            className={`inline-block will-change-[transform,opacity] ${cssLine("delay-0")}`}
+          >
+            Creative Craft,
+          </span>
+        </span>
+
+        {/* Line 2 — Masked editorial reveal + Playfair Display Italic Perform. with lime accent */}
+        <span className="block overflow-hidden pb-[0.14em]">
+          <span
+            data-bridge-line="2"
+            className={`inline-block will-change-[transform,opacity] ${cssLine("delay-100")}`}
+          >
+            Engineered to{" "}
+            <span
+              data-perform-word
+              className="relative inline-block pr-[0.08em] font-serif font-semibold italic tracking-[-0.02em] text-[#142D0B]"
+            >
+              <span className="relative z-10">Perform.</span>
+              <span
+                data-perform-accent
+                aria-hidden="true"
+                className={`absolute -inset-x-[0.04em] bottom-[0.06em] -z-0 h-[0.22em] origin-left rounded-full bg-[#B7FF00] ${
+                  scrubbed
+                    ? ""
+                    : `transition-transform duration-700 delay-200 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none ${
+                        revealed ? "scale-x-100" : "scale-x-0"
+                      }`
+                }`}
+              />
+            </span>
+          </span>
+        </span>
+      </h2>
+
+      {/* Subtle architectural bottom bridge hairline leading directly into the capabilities cards */}
+      <div
+        data-bridge-rule-bottom
+        aria-hidden="true"
+        className={`mt-5 h-px w-full max-w-[320px] origin-center bg-gradient-to-r from-transparent via-[#071607]/16 to-transparent sm:mt-6 sm:max-w-[420px] ${cssRule}`}
+      />
+    </div>
   );
 }
 
-export function WhatWeCreate() {
+export interface WhatWeCreateProps {
+  videoProductionMedia?: ResolvedSlotMedia | null;
+  digitalMarketingMedia?: ResolvedSlotMedia | null;
+  spatialItems?: SpatialItem[];
+}
+
+export function WhatWeCreate({
+  videoProductionMedia = null,
+  digitalMarketingMedia = null,
+  spatialItems,
+}: WhatWeCreateProps = {}) {
   const sectionRef = useRef<HTMLElement>(null);
   const desktopStageRef = useRef<HTMLDivElement>(null);
   const desktopGalleryTriggerRef = useRef<HTMLDivElement>(null);
@@ -318,9 +424,12 @@ export function WhatWeCreate() {
             const accentTr = q("[data-accent-tr]")[0];
             const ashTransition = q("[data-ash-transition]")[0];
             const titleVeil = q("[data-title-veil]")[0];
-            const titleAura = q("[data-title-aura]")[0];
             const titleWrap = q("[data-cinematic-title]")[0];
-            const performWord = q("[data-perform-word]")[0];
+            const bridgeRuleTop = q("[data-bridge-rule-top]")[0];
+            const bridgeRuleBottom = q("[data-bridge-rule-bottom]")[0];
+            const bridgeLine1 = q("[data-bridge-line='1']")[0];
+            const bridgeLine2 = q("[data-bridge-line='2']")[0];
+            const performAccent = q("[data-perform-accent]")[0];
             if (!centerWindow || !galleryCounter || !galleryScale) return;
 
             // Pure GPU transform-based counter-scaled expansion:
@@ -374,21 +483,24 @@ export function WhatWeCreate() {
             if (accentTr) gsap.set(accentTr, { x: 0, y: 0, opacity: 1, force3D: true });
             if (ashTransition) gsap.set(ashTransition, { opacity: 0 });
             if (titleVeil) gsap.set(titleVeil, { opacity: 0 });
-            if (titleAura) gsap.set(titleAura, { opacity: 0, scale: 0.82, force3D: true });
             if (titleWrap) {
               gsap.set(titleWrap, {
-                scale: 0.48,
-                opacity: 0,
-                y: 12,
+                scale: 0.94,
+                opacity: 1,
+                y: 28,
                 transformOrigin: "50% 50%",
                 force3D: true,
               });
             }
-            if (performWord) gsap.set(performWord, { opacity: 0.72, y: 4, force3D: true });
+            if (bridgeRuleTop) gsap.set(bridgeRuleTop, { scaleX: 0, force3D: true });
+            if (bridgeRuleBottom) gsap.set(bridgeRuleBottom, { scaleX: 0, force3D: true });
+            if (bridgeLine1) gsap.set(bridgeLine1, { yPercent: 108, opacity: 0, force3D: true });
+            if (bridgeLine2) gsap.set(bridgeLine2, { yPercent: 108, opacity: 0, force3D: true });
+            if (performAccent) gsap.set(performAccent, { scaleX: 0, force3D: true });
 
             const syncOcclusion = (timelineTime: number) => {
               // Pause PrismFlow once rendered ashTransition fully covers the viewport.
-              const prismCovered = timelineTime >= 0.66;
+              const prismCovered = timelineTime >= 0.6;
               if (prismCovered !== lastPrismCovered) {
                 lastPrismCovered = prismCovered;
                 window.dispatchEvent(
@@ -398,7 +510,7 @@ export function WhatWeCreate() {
                 );
               }
               // Pause SpatialGallery WebGL once autoAlpha/titleVeil hides it cleanly.
-              const shouldPauseGallery = timelineTime >= 0.96;
+              const shouldPauseGallery = timelineTime >= 0.86;
               if (shouldPauseGallery !== lastGalleryPaused) {
                 lastGalleryPaused = shouldPauseGallery;
                 setGalleryPaused(shouldPauseGallery);
@@ -408,11 +520,11 @@ export function WhatWeCreate() {
             const tl = gsap.timeline({
               onUpdate: () => syncOcclusion(tl.time()),
               onReverseComplete: () => syncOcclusion(0),
-              onComplete: () => syncOcclusion(1.75),
+              onComplete: () => syncOcclusion(1.52),
               scrollTrigger: {
                 trigger: stage,
                 start: "top top",
-                end: "+=175%",
+                end: "+=152%",
                 pin: true,
                 scrub: PSN_SCRUB.stage,
                 anticipatePin: 1,
@@ -422,31 +534,29 @@ export function WhatWeCreate() {
                   stageH = stage.clientHeight;
                 },
                 onLeaveBack: () => syncOcclusion(0),
-                onLeave: () => syncOcclusion(1.75),
+                onLeave: () => syncOcclusion(1.52),
               },
             });
 
-            // --- BEAT 1 (0.00 -> 0.68): Pure GPU transform fullscreen expansion ---
+            // --- BEAT 1 (0.00 -> 0.62): Pure GPU transform fullscreen expansion ---
             tl.to(
               expandState,
               {
                 p: 1,
                 ease: "none",
-                duration: 0.68,
+                duration: 0.62,
                 onUpdate: applyExpansion,
               },
               0,
             );
 
-            // Fade depth shadow purely via GPU opacity (never scale a large
-            // blurred box-shadow across the viewport during scrub).
             if (centerShadow) {
               tl.to(
                 centerShadow,
                 {
                   opacity: 0,
                   ease: "none",
-                  duration: 0.36,
+                  duration: 0.34,
                 },
                 0,
               );
@@ -459,7 +569,7 @@ export function WhatWeCreate() {
                   x: () => -(stageW * REST_INSET_X),
                   y: () => -(stageH * REST_INSET_Y),
                   ease: "none",
-                  duration: 0.68,
+                  duration: 0.62,
                 },
                 0,
               );
@@ -471,7 +581,7 @@ export function WhatWeCreate() {
                   x: () => stageW * REST_INSET_X,
                   y: () => -(stageH * REST_INSET_Y),
                   ease: "none",
-                  duration: 0.68,
+                  duration: 0.62,
                 },
                 0,
               );
@@ -483,29 +593,29 @@ export function WhatWeCreate() {
                 {
                   opacity: 1,
                   ease: "none",
-                  duration: 0.54,
+                  duration: 0.5,
                 },
-                0.12,
+                0.1,
               );
             }
 
-            // --- BEAT 2 (0.68 -> 0.96): Complete Spatial Gallery disappearance ---
+            // --- BEAT 2 (0.62 -> 0.86): Clean Spatial Gallery handoff ---
             if (badgeTl) {
-              tl.to(badgeTl, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.16 }, 0.68);
+              tl.to(badgeTl, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.62);
             }
             if (accentTr) {
-              tl.to(accentTr, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.16 }, 0.68);
+              tl.to(accentTr, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.62);
             }
 
             tl.to(
               galleryScale,
               {
-                scale: 1.1,
+                scale: 1.08,
                 autoAlpha: 0,
                 ease: PSN_GSAP_EASE.inOut,
-                duration: 0.28,
+                duration: 0.24,
               },
-              0.68,
+              0.62,
             );
 
             if (titleVeil) {
@@ -514,88 +624,91 @@ export function WhatWeCreate() {
                 {
                   opacity: 1,
                   ease: PSN_GSAP_EASE.inOut,
-                  duration: 0.26,
+                  duration: 0.22,
                 },
+                0.64,
+              );
+            }
+
+            // --- BEAT 3 (0.68 -> 1.08): Progressive line-by-line masked editorial bridge ---
+            if (titleWrap) {
+              tl.to(
+                titleWrap,
+                {
+                  scale: 1,
+                  y: 0,
+                  ease: PSN_GSAP_EASE.out,
+                  duration: 0.36,
+                },
+                0.68,
+              );
+            }
+
+            if (bridgeRuleTop) {
+              tl.to(
+                bridgeRuleTop,
+                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
                 0.7,
               );
             }
 
-            if (titleAura) {
+            if (bridgeLine1) {
               tl.to(
-                titleAura,
-                {
-                  opacity: 1,
-                  scale: 1,
-                  ease: PSN_GSAP_EASE.settle,
-                  duration: 0.36,
-                },
-                0.78,
+                bridgeLine1,
+                { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
+                0.72,
               );
             }
 
-            // --- BEAT 3 (0.78 -> 1.18): Pure GPU-composited headline reveal & scale ---
+            if (bridgeLine2) {
+              tl.to(
+                bridgeLine2,
+                { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
+                0.8,
+              );
+            }
+
+            if (performAccent) {
+              tl.to(
+                performAccent,
+                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.24 },
+                0.9,
+              );
+            }
+
+            if (bridgeRuleBottom) {
+              tl.to(
+                bridgeRuleBottom,
+                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
+                0.9,
+              );
+            }
+
+            // --- BEAT 4 (1.08 -> 1.46): Smooth upward glide into crown above Capabilities grid ---
             if (titleWrap) {
               tl.to(
                 titleWrap,
                 {
-                  opacity: 1,
-                  y: 0,
-                  ease: PSN_GSAP_EASE.settle,
-                  duration: 0.24,
-                },
-                0.78,
-              ).to(
-                titleWrap,
-                {
-                  scale: 1,
-                  ease: PSN_GSAP_EASE.out,
-                  duration: 0.4,
-                },
-                0.78,
-              );
-            }
-
-            if (performWord) {
-              tl.to(
-                performWord,
-                {
-                  opacity: 1,
-                  y: 0,
-                  ease: PSN_GSAP_EASE.settle,
-                  duration: 0.26,
-                },
-                0.86,
-              );
-            }
-
-            // --- BEAT 4 (1.18 -> 1.66): Headline glides smoothly to editorial crown ---
-            if (titleWrap) {
-              tl.to(
-                titleWrap,
-                {
-                  y: () => -(stageH * 0.325),
-                  scale: 0.74,
+                  y: () => -(stageH * 0.335),
+                  scale: 0.78,
                   ease: PSN_GSAP_EASE.inOut,
-                  duration: 0.48,
+                  duration: 0.38,
                 },
-                1.18,
+                1.08,
               );
             }
 
-            if (titleAura) {
+            // Subtle hairline dissolution as the headline settles into the Bento grid crown
+            if (bridgeRuleBottom) {
               tl.to(
-                titleAura,
-                {
-                  opacity: 0,
-                  ease: PSN_GSAP_EASE.settle,
-                  duration: 0.36,
-                },
-                1.26,
+                bridgeRuleBottom,
+                { opacity: 0.35, ease: PSN_GSAP_EASE.settle, duration: 0.28 },
+                1.14,
               );
             }
 
-            // Keep total timeline duration locked to 1.75 (matching end: "+=175%")
-            tl.to({}, { duration: 0.09 }, 1.66);
+            // Lock total timeline duration to 1.52 (matching end: "+=152%")
+            tl.to({}, { duration: 0.06 }, 1.46);
           },
         );
 
@@ -642,6 +755,8 @@ export function WhatWeCreate() {
               title="VIDEO PRODUCTION"
               description="Brand films, product videos, commercials and creative storytelling that bring brands to life."
               dataAttr="left"
+              media={videoProductionMedia}
+              slotKey="video_production_visual"
               className="h-[62svh] min-h-[450px] max-h-[580px] w-full"
             />
           </div>
@@ -651,6 +766,8 @@ export function WhatWeCreate() {
               title="DIGITAL MARKETING"
               description="Strategic campaigns, audience targeting and performance-driven marketing that help businesses grow."
               dataAttr="right"
+              media={digitalMarketingMedia}
+              slotKey="digital_marketing_visual"
               className="h-[62svh] min-h-[450px] max-h-[580px] w-full"
             />
           </div>
@@ -686,6 +803,7 @@ export function WhatWeCreate() {
                 desktopScaled
                 mounted={nearDesktopGallery && isDesktop === true}
                 paused={galleryPaused}
+                items={spatialItems}
               />
             </div>
           </div>
@@ -718,32 +836,21 @@ export function WhatWeCreate() {
             className="pointer-events-none absolute inset-0 z-[24] bg-[#F4F5F0] opacity-0 will-change-[opacity] motion-reduce:hidden"
           />
 
-          {/* Whisper-subtle botanical lime atmospheric light bloom behind centered title */}
-          <div
-            data-title-aura
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[25] opacity-0 motion-reduce:hidden"
-            style={{
-              background:
-                "radial-gradient(48% 38% at 50% 50%, rgb(213 255 105 / 0.14) 0%, rgb(234 237 229 / 0.35) 48%, transparent 76%)",
-            }}
-          />
-
-          {/* Cinematic scroll-driven title centered precisely in the viewport */}
+          {/* Scroll-linked masked editorial title bridge */}
           <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center px-8 text-center motion-reduce:hidden">
             <div
               data-cinematic-title
-              className="origin-center opacity-0 will-change-[transform,opacity]"
+              className="w-full origin-center will-change-[transform,opacity]"
             >
-              <CinematicTitleCopy id="studio-engine-heading" />
+              <CinematicTitleCopy id="studio-engine-heading" scrubbed />
             </div>
           </div>
         </div>
       </div>
 
-      {/* Reduced-motion desktop fallback: clean static title seamlessly above Bento */}
-      <div className="hidden bg-[#F4F5F0] px-8 pb-8 pt-20 text-center motion-reduce:lg:flex motion-reduce:lg:items-center motion-reduce:lg:justify-center">
-        <CinematicTitleCopy />
+      {/* Reduced-motion desktop fallback: crisp static bridge directly above Bento */}
+      <div className="hidden bg-[#F4F5F0] px-8 pb-6 pt-12 text-center motion-reduce:lg:flex motion-reduce:lg:items-center motion-reduce:lg:justify-center">
+        <CinematicTitleCopy revealed />
       </div>
 
       {/* ================================================================== */}
@@ -757,6 +864,8 @@ export function WhatWeCreate() {
               title="VIDEO PRODUCTION"
               description="Brand films, product videos, commercials and creative storytelling that bring brands to life."
               dataAttr="left"
+              media={videoProductionMedia}
+              slotKey="video_production_visual"
               className="order-1 min-h-[300px] md:order-2 md:min-h-[350px]"
             />
 
@@ -764,7 +873,10 @@ export function WhatWeCreate() {
               ref={mobileGalleryTriggerRef}
               className="order-2 relative h-[420px] overflow-hidden rounded-[28px] sm:h-[460px] sm:rounded-[32px] md:order-1 md:col-span-2 md:h-[500px]"
             >
-              <SpatialGalleryInterior mounted={nearMobileGallery && isDesktop === false} />
+              <SpatialGalleryInterior
+                mounted={nearMobileGallery && isDesktop === false}
+                items={spatialItems}
+              />
               <div className="pointer-events-none absolute inset-x-0 top-0 z-20 flex items-center justify-between px-6 pt-5 sm:px-7 sm:pt-6">
                 <span className="inline-flex items-center gap-2 rounded-full border border-[#24500B]/14 bg-[#F4F5F0]/86 px-3 py-1 font-display text-[0.72rem] font-semibold tracking-[0.18em] text-[#030903]/80 backdrop-blur-md">
                   <span
@@ -785,6 +897,8 @@ export function WhatWeCreate() {
               title="DIGITAL MARKETING"
               description="Strategic campaigns, audience targeting and performance-driven marketing that help businesses grow."
               dataAttr="right"
+              media={digitalMarketingMedia}
+              slotKey="digital_marketing_visual"
               className="order-3 min-h-[300px] md:min-h-[350px]"
             />
           </div>
@@ -796,19 +910,12 @@ export function WhatWeCreate() {
           />
         </div>
 
-        {/* Mobile/Tablet cinematic title handoff right before the Bento cards
-            (pure GPU CSS reveal — zero mobile ScrollTrigger per-frame overhead) */}
-        <div className="flex items-center justify-center bg-[#F4F5F0] px-6 pb-8 pt-12 text-center sm:pb-10 sm:pt-16">
-          <div
-            ref={mobileTitleRef}
-            className={`origin-center transition-[opacity,transform] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[transform,opacity] motion-reduce:transition-none ${
-              mobileTitleShown
-                ? "translate-y-0 scale-100 opacity-100"
-                : "translate-y-5 scale-[0.88] opacity-0"
-            }`}
-          >
-            <CinematicTitleCopy />
-          </div>
+        {/* Mobile/Tablet masked editorial bridge tightly connected to the Bento cards */}
+        <div
+          ref={mobileTitleRef}
+          className="flex items-center justify-center bg-[#F4F5F0] px-5 pb-6 pt-8 text-center sm:px-8 sm:pb-8 sm:pt-10"
+        >
+          <CinematicTitleCopy revealed={mobileTitleShown} />
         </div>
       </div>
     </section>
