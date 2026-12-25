@@ -1,6 +1,10 @@
 import { config as loadEnv } from "dotenv";
 import { closeDatabasePool, getDb } from "../src/db/client";
-import { processNextMediaJob } from "../src/server/media/videoWorker";
+import {
+  processNextMediaJob,
+  recoverStaleProcessingJobs,
+} from "../src/server/media/videoWorker";
+import { cleanupStaleTempFiles } from "../src/server/media/storage";
 
 loadEnv({ path: ".env.local" });
 loadEnv({ path: ".env" });
@@ -25,6 +29,14 @@ async function main() {
   console.log(
     `[PSN Media Worker] Started (${runOnce ? "single-pass mode" : `polling every ${pollMs}ms`}).`,
   );
+
+  const recovered = await recoverStaleProcessingJobs(db);
+  if (recovered.requeued > 0 || recovered.failed > 0) {
+    console.log(
+      `[PSN Media Worker] Recovered stale jobs — requeued: ${recovered.requeued}, failed: ${recovered.failed}.`,
+    );
+  }
+  await cleanupStaleTempFiles();
 
   let processedCount = 0;
 

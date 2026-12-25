@@ -44,6 +44,12 @@ interface PortfolioShowcaseCardProps {
   item: PortfolioItem;
   /** Disable desktop staggered width offsets on single-column mobile views. */
   compactWidth?: boolean;
+  /**
+   * When false, renders the exact aspect-locked placeholder frame without
+   * mounting `<Image>` or `<CmsMediaView>` so the desktop pin-spacer can be
+   * measured during idle time with zero early media network/decode overhead.
+   */
+  renderMedia?: boolean;
 }
 
 /**
@@ -54,6 +60,7 @@ interface PortfolioShowcaseCardProps {
 export function PortfolioShowcaseCard({
   item,
   compactWidth = false,
+  renderMedia = true,
 }: PortfolioShowcaseCardProps) {
   const aspectClass = ASPECT_CLASSES[item.aspect];
   const dims = ASPECT_DIMENSIONS[item.aspect];
@@ -72,7 +79,7 @@ export function PortfolioShowcaseCard({
       data-media-type={effectiveKind}
       className={`group relative overflow-hidden bg-[#0E1E0E] shadow-[0_18px_40px_-22px_rgba(0,0,0,0.68)] ring-1 ring-[#F7F9F4]/[0.07] [contain:layout_paint] ${aspectClass} ${widthClass} ${radiusClass}`}
     >
-      {item.cmsMedia ? (
+      {!renderMedia ? null : item.cmsMedia ? (
         <CmsMediaView
           media={item.cmsMedia}
           alt={item.title}

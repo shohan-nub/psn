@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { and, desc, eq, inArray, like, sql } from "drizzle-orm";
 import {
   getDb,
@@ -8,27 +7,36 @@ import {
   type MediaKind,
   type MediaStatus,
 } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import { getCmsRuntimeConfig } from "@/server/settings/config";
+import {
+  apiJson,
+  buildPaginationMeta,
+  escapeLikePattern,
+  handleApiError,
+  parsePaginationParams,
+  requireAuthorizedAdmin,
+  serializeAdminMediaAsset,
+} from "@/server/http/api";
 
 export async function GET(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request, { checkOrigin: false });
+  if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
-  const query = url.searchParams.get("q")?.trim() ?? "";
+  const query = url.searchParams.get("q")?.trim().slice(0, 120) ?? "";
   const kindParam = url.searchParams.get("kind")?.trim() ?? "";
   const statusParam = url.searchParams.get("status")?.trim() ?? "";
+  const pagination = parsePaginationParams(url, {
+    defaultLimit: 200,
+    maxLimit: 500,
+  });
 
   const conditions = [];
 
   if (query) {
-    conditions.push(like(mediaAssets.originalFilename, `%${query}%`));
+    conditions.push(
+      like(mediaAssets.originalFilename, `%${escapeLikePattern(query)}%`),
+    );
   }
 
   if (kindParam === "image" || kindParam === "video") {
@@ -48,16 +56,22 @@ export async function GET(request: Request) {
     const db = getDb();
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const [assets, runtimeConfig] = await Promise.all([
+    const [assets, countRows, runtimeConfig] = await Promise.all([
       db
         .select()
         .from(mediaAssets)
         .where(whereClause)
         .orderBy(desc(mediaAssets.createdAt), desc(mediaAssets.id))
-        .limit(200),
+        .limit(pagination.limit)
+        .offset(pagination.offset),
+      db
+        .select({ total: sql<number>`COUNT(*)` })
+        .from(mediaAssets)
+        .where(whereClause),
       getCmsRuntimeConfig(db),
     ]);
 
+    const total = Number(countRows[0]?.total ?? 0);
     const assetIds = assets.map((a) => a.id);
 
     const slotCountMap = new Map<number, number>();
@@ -118,31 +132,33 @@ export async function GET(request: Request) {
     const enriched = assets.map((asset) => {
       const latestJob = latestJobMap.get(asset.id) ?? null;
       return {
-        ...asset,
+        ...serializeAdminMediaAsset(asset),
         assignedSlotCount: slotCountMap.get(asset.id) ?? 0,
         processingProgress:
           asset.status === "ready"
             ? 100
-            : latestJob?.progress ?? (asset.status === "uploaded" ? 0 : 10),
+            : (latestJob?.progress ?? (asset.status === "uploaded" ? 0 : 10)),
         latestJob,
       };
     });
 
-    return NextResponse.json(
-      {
-        items: enriched,
-        config: {
-          maxUploadMb: runtimeConfig.maxUploadMb,
-          maxVideoClipSeconds: runtimeConfig.maxVideoClipSeconds,
-        },
+    return apiJson({
+      items: enriched,
+      pagination: buildPaginationMeta({
+        page: pagination.page,
+        limit: pagination.limit,
+        total,
+      }),
+      config: {
+        maxUploadMb: runtimeConfig.maxUploadMb,
+        maxVideoClipSeconds: runtimeConfig.maxVideoClipSeconds,
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    });
   } catch (err) {
-    console.error("[api/admin/media] GET error:", err);
-    return NextResponse.json(
-      { error: "Failed to load media library." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/media",
+      err,
+      "Failed to load media library.",
     );
   }
 }

@@ -1,14 +1,13 @@
-import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
-import { getDb, mediaSlots } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
+import { getDb, mediaAssets, mediaSlots } from "@/db";
 import { revalidatePublicCms } from "@/server/cms/revalidate";
-
-function parseSlotId(raw: string): number | null {
-  const num = Number.parseInt(raw, 10);
-  if (!Number.isFinite(num) || num <= 0 || String(num) !== raw) return null;
-  return num;
-}
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  parsePositiveIntId,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 /**
  * Restores a media slot back to its original website default (`default_asset_id`,
@@ -16,67 +15,75 @@ function parseSlotId(raw: string): number | null {
  * Never deletes custom uploaded media from the Media Library.
  */
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ slotId: string }> },
 ) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
+  const { session } = auth;
   const { slotId: rawId } = await context.params;
-  const slotId = parseSlotId(rawId);
+  const slotId = parsePositiveIntId(rawId);
   if (!slotId) {
-    return NextResponse.json(
-      { error: "Invalid media slot id." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiError("Invalid media slot id.", 400, { code: "INVALID_ID" });
   }
 
   try {
     const db = getDb();
-    const [slot] = await db
-      .select({
-        id: mediaSlots.id,
-        defaultAssetId: mediaSlots.defaultAssetId,
-      })
-      .from(mediaSlots)
-      .where(eq(mediaSlots.id, slotId))
-      .limit(1);
 
-    if (!slot) {
-      return NextResponse.json(
-        { error: "Media slot not found." },
-        { status: 404, headers: { "Cache-Control": "no-store" } },
-      );
+    const outcome = await db.transaction(async (tx) => {
+      const [slot] = await tx
+        .select({
+          id: mediaSlots.id,
+          defaultAssetId: mediaSlots.defaultAssetId,
+        })
+        .from(mediaSlots)
+        .where(eq(mediaSlots.id, slotId))
+        .for("update")
+        .limit(1);
+
+      if (!slot) {
+        return { found: false as const, restoredAssetId: null };
+      }
+
+      let restoredAssetId: number | null = slot.defaultAssetId ?? null;
+      if (restoredAssetId !== null) {
+        const [defAsset] = await tx
+          .select({ id: mediaAssets.id })
+          .from(mediaAssets)
+          .where(eq(mediaAssets.id, restoredAssetId))
+          .limit(1);
+        if (!defAsset) {
+          restoredAssetId = null;
+        }
+      }
+
+      await tx
+        .update(mediaSlots)
+        .set({
+          assetId: restoredAssetId,
+          updatedBy: session.user.id,
+        })
+        .where(eq(mediaSlots.id, slotId));
+
+      return { found: true as const, restoredAssetId };
+    });
+
+    if (!outcome.found) {
+      return apiError("Media slot not found.", 404);
     }
 
-    await db
-      .update(mediaSlots)
-      .set({
-        assetId: slot.defaultAssetId ?? null,
-        updatedBy: session.user.id,
-      })
-      .where(eq(mediaSlots.id, slotId));
-
     await revalidatePublicCms();
-
-    return NextResponse.json(
-      {
-        ok: true,
-        slotId,
-        restoredAssetId: slot.defaultAssetId ?? null,
-      },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    return apiJson({
+      ok: true,
+      slotId,
+      restoredAssetId: outcome.restoredAssetId,
+    });
   } catch (err) {
-    console.error("[api/admin/sections/slots/[slotId]/restore] POST error:", err);
-    return NextResponse.json(
-      { error: "Failed to restore default slot media." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/sections/slots/[slotId]/restore",
+      err,
+      "Failed to restore default slot media.",
     );
   }
 }

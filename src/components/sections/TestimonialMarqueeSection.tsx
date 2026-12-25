@@ -125,10 +125,12 @@ export function TestimonialMarqueeSection({
     const io = new IntersectionObserver(
       (entries) => {
         const intersecting = entries.some((entry) => entry.isIntersecting);
-        setIsActive(intersecting);
-        if (intersecting) {
-          setHasEntered(true);
-        }
+        React.startTransition(() => {
+          setIsActive(intersecting);
+          if (intersecting) {
+            setHasEntered(true);
+          }
+        });
       },
       { rootMargin: "420px 0px", threshold: 0.01 },
     );

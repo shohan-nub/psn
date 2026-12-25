@@ -22,7 +22,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { type ClassValue, clsx } from "clsx";
 import { AnimatePresence, motion, type Transition, useAnimation, useInView, useReducedMotion, type Variants } from "motion/react";
 import { twMerge } from "tailwind-merge";
-import { useHydratedReducedMotion } from "@/lib/motion";
+import { scheduleIdleTask, useHydratedReducedMotion } from "@/lib/motion";
 import {
   isFastScrolling,
   nudgeWebGLQueue,
@@ -1900,7 +1900,6 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
     // when scrolling rapidly past AuraCard, while debouncing the command-palette
     // typing demo so it never mounts/tears down mid-flick.
     const visibleRef = React.useRef(false);
-    const initNearRef = React.useRef(false);
     const fastScrollRef = React.useRef(false);
     const [typingActive, setTypingActive] = React.useState(false);
 
@@ -1959,7 +1958,6 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
       const node = root.current;
       if (!node || typeof IntersectionObserver === "undefined") {
         visibleRef.current = true;
-        initNearRef.current = true;
         setTypingActive(true);
         nudgeWebGLQueue();
         syncWebGLLoop();
@@ -1997,20 +1995,11 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
           const next = !!entry?.isIntersecting;
           if (visibleRef.current === next) return;
           visibleRef.current = next;
-          if (next) nudgeWebGLQueue();
+          nudgeWebGLQueue();
           syncWebGLLoop();
           syncTyping();
         },
-        { threshold: 0.02 },
-      );
-      const ioNear = new IntersectionObserver(
-        ([entry]) => {
-          const next = !!entry?.isIntersecting;
-          if (initNearRef.current === next) return;
-          initNearRef.current = next;
-          if (next) nudgeWebGLQueue();
-        },
-        { rootMargin: "140px 0px", threshold: 0.01 },
+        { threshold: 0.05 },
       );
 
       fastScrollRef.current = isFastScrolling();
@@ -2021,12 +2010,10 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
       });
 
       ioVis.observe(node);
-      ioNear.observe(node);
       return () => {
         if (typingTimer) window.clearTimeout(typingTimer);
         unsubFast();
         ioVis.disconnect();
-        ioNear.disconnect();
       };
     }, [syncWebGLLoop]);
 
@@ -2059,12 +2046,53 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
 
       let disposed = false;
       let pollRaf = 0;
+      let cancelFinishIdle: (() => void) | null = null;
       let unsubFrame: (() => void) | null = null;
       let gl: WebGLRenderingContext | null = null;
       let prog: WebGLProgram | null = null;
       let buf: WebGLBuffer | null = null;
       let ro: ResizeObserver | null = null;
       let onVisibility: (() => void) | null = null;
+      let roW = 420;
+      let roH = 500;
+      let cw = 1;
+      let ch = 1;
+
+      const lowCores =
+        typeof navigator !== "undefined" &&
+        (navigator.hardwareConcurrency || 8) <= 4;
+
+      const applyBackingSize = (wCss: number, hCss: number) => {
+        if (wCss <= 0 || hCss <= 0) return;
+        const isNarrow = wCss < 460;
+        const dpr = Math.min(
+          isNarrow || lowCores ? 0.75 : 1.0,
+          window.devicePixelRatio || 1,
+        );
+        cw = Math.max(1, Math.round(wCss * dpr));
+        ch = Math.max(1, Math.round(hCss * dpr));
+        if (el.width !== cw || el.height !== ch) {
+          el.width = cw;
+          el.height = ch;
+        }
+        if (gl && !gl.isContextLost()) {
+          gl.viewport(0, 0, cw, ch);
+        }
+      };
+
+      // Cache CSS dimensions upfront via ResizeObserver so WebGL init/finalize
+      // never calls `el.clientWidth` / `el.clientHeight` (zero forced reflows).
+      ro = new ResizeObserver((entries) => {
+        const cr = entries[0]?.contentRect;
+        if (!cr || cr.width <= 0 || cr.height <= 0) return;
+        roW = cr.width;
+        roH = cr.height;
+        if (gl && !gl.isContextLost()) {
+          applyBackingSize(roW, roH);
+          drawRef.current?.();
+        }
+      });
+      ro.observe(el);
 
       const applyCssFallback = () => {
         el.style.background = `radial-gradient(70% 55% at 95% 95%, ${accent}, transparent 70%), radial-gradient(120% 90% at 10% 100%, ${colors[0]}, ${colors[1]} 30%, ${colors[2]} 50%, #fff 75%)`;
@@ -2074,6 +2102,9 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
 
       const initWebGL = () => {
         if (disposed) return;
+        // Pre-size canvas buffer inside this idle slice before getContext so
+        // D3D11 SwapChain allocation never blocks an active FireAnimationFrame.
+        applyBackingSize(roW, roH);
         gl = el.getContext("webgl", {
           antialias: false,
           premultipliedAlpha: false,
@@ -2141,27 +2172,8 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             ca: u("ca"),
           };
 
-          let cw = 1;
-          let ch = 1;
           let lastResW = -1;
           let lastResH = -1;
-          const syncSize = (wCss?: number, hCss?: number) => {
-            const lowCores =
-              typeof navigator !== "undefined" &&
-              (navigator.hardwareConcurrency || 8) <= 4;
-            const w = wCss ?? el.clientWidth;
-            const h = hCss ?? el.clientHeight;
-            if (w <= 0 || h <= 0) return;
-            const isNarrow = w < 460;
-            const dpr = Math.min(isNarrow || lowCores ? 0.75 : 1.0, window.devicePixelRatio || 1);
-            cw = Math.max(1, Math.round(w * dpr));
-            ch = Math.max(1, Math.round(h * dpr));
-            if (el.width !== cw || el.height !== ch) {
-              el.width = cw;
-              el.height = ch;
-            }
-            ctx.viewport(0, 0, cw, ch);
-          };
 
           const syncStatic = () => {
             const p = params.current;
@@ -2232,20 +2244,23 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             if (document.hidden) stop();
             else start();
           };
-          ro = new ResizeObserver((entries) => {
-            const cr = entries[0]?.contentRect;
-            syncSize(cr?.width, cr?.height);
-            draw();
-          });
-          ro.observe(el);
           document.addEventListener("visibilitychange", onVisibility);
 
-          syncSize();
+          applyBackingSize(roW, roH);
           syncStatic();
           if (stillRef.current) clock.current.t = 3;
+          // 1x1 viewport PSO warm-up draw inside this idle slice (eliminates
+          // 172ms first-draw D3D11 PSO stall inside FireAnimationFrame).
+          ctx.viewport(0, 0, 1, 1);
           draw();
+          ctx.viewport(0, 0, cw, ch);
+          if (stillRef.current) draw();
           el.style.background = "";
           start();
+        };
+
+        const scheduleFinish = () => {
+          cancelFinishIdle = scheduleIdleTask(finishInit, 160);
         };
 
         if (parallelExt) {
@@ -2253,14 +2268,14 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
             pollRaf = 0;
             if (disposed || ctx.isContextLost()) return;
             if (ctx.getProgramParameter(program, parallelExt.COMPLETION_STATUS_KHR)) {
-              finishInit();
+              scheduleFinish();
             } else {
               pollRaf = requestAnimationFrame(poll);
             }
           };
           pollRaf = requestAnimationFrame(poll);
         } else {
-          pollRaf = requestAnimationFrame(finishInit);
+          scheduleFinish();
         }
       };
 
@@ -2268,14 +2283,15 @@ export const AuraCard = React.forwardRef<HTMLDivElement, AuraCardProps>(
         priority: 2,
         deferWhileScrolling: true,
         requireVisible: true,
-        maxWaitWhileVisibleMs: 1400,
-        isVisible: () => initNearRef.current || visibleRef.current,
+        maxWaitWhileVisibleMs: 1800,
+        isVisible: () => visibleRef.current,
         onInit: initWebGL,
       });
 
       return () => {
         disposed = true;
         cancelQueued();
+        cancelFinishIdle?.();
         if (pollRaf) cancelAnimationFrame(pollRaf);
         unsubFrame?.();
         unsubFrame = null;

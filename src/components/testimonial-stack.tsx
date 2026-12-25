@@ -286,11 +286,24 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
       if (!el || typeof ResizeObserver === "undefined") return;
       const ro = new ResizeObserver((entries) => {
         const w = entries[0]?.contentRect.width;
-        if (w && w > 0) setRoom(w - 16);
+        if (w && w > 0) {
+          const nextRoom = w - 16;
+          setRoom((prev) => {
+            const prevW = Math.min(maxWidth, Math.max(MIN_WIDTH, prev));
+            const nextW = Math.min(maxWidth, Math.max(MIN_WIDTH, nextRoom));
+            const prevFit = Math.min(1, Math.max(0.5, prev / prevW));
+            const nextFit = Math.min(1, Math.max(0.5, nextRoom / nextW));
+            // Skip redundant full-stack re-render when clamped card width & scale are unchanged.
+            if (prevW === nextW && Math.abs(prevFit - nextFit) < 0.002) {
+              return prev;
+            }
+            return nextRoom;
+          });
+        }
       });
       ro.observe(el);
       return () => ro.disconnect();
-    }, []);
+    }, [maxWidth]);
     const width = Math.min(maxWidth, Math.max(MIN_WIDTH, room));
     const fit = Math.min(1, Math.max(0.5, room / width));
     const fitRef = React.useRef(fit);
@@ -314,8 +327,15 @@ export const TestimonialStack = React.forwardRef<HTMLDivElement, TestimonialStac
     /** The front card's arrival: stars pop in, the words come into focus, the photo settles. */
     /** A card is either readable (the front) or a ghost (waiting behind). */
     const showing = (el: HTMLElement, readable: boolean, duration = 0) => {
-      gsap.to(el.querySelector("[data-content]"), { opacity: readable ? 1 : 0, duration, ease: "power2.out", overwrite: "auto" });
-      gsap.to(el.querySelector("[data-ghost]"), { opacity: readable ? 0 : 1, duration, ease: "power2.out", overwrite: "auto" });
+      const content = el.querySelector("[data-content]");
+      const ghost = el.querySelector("[data-ghost]");
+      if (duration <= 0) {
+        gsap.set(content, { opacity: readable ? 1 : 0, overwrite: "auto" });
+        gsap.set(ghost, { opacity: readable ? 0 : 1, overwrite: "auto" });
+        return;
+      }
+      gsap.to(content, { opacity: readable ? 1 : 0, duration, ease: "power2.out", overwrite: "auto" });
+      gsap.to(ghost, { opacity: readable ? 0 : 1, duration, ease: "power2.out", overwrite: "auto" });
     };
 
     /** The card coming to the front: its ghost melts away while the real content arrives. */

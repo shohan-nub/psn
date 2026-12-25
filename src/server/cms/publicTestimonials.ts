@@ -99,6 +99,7 @@ export async function getPublicTestimonials(): Promise<PublicTestimonialsPayload
         isVerified: testimonials.isVerified,
         mediaPublicId: mediaAssets.publicId,
         mediaKind: mediaAssets.kind,
+        mediaStatus: mediaAssets.status,
         mediaOriginalRelPath: mediaAssets.originalRelPath,
       })
       .from(testimonials)
@@ -110,6 +111,7 @@ export async function getPublicTestimonials(): Promise<PublicTestimonialsPayload
       const hasValidImage =
         row.mediaPublicId != null &&
         row.mediaKind === "image" &&
+        row.mediaStatus === "ready" &&
         imageFileExistsSafe(row.mediaOriginalRelPath);
 
       const widthVariant: "standard" | "wide" =

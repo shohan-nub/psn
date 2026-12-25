@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import path from "node:path";
-import type { AppDatabase } from "@/db/client";
+import type { DbOrTx } from "@/db/client";
 import { adminSettings } from "@/db/schema";
 
 export const DEFAULT_MEDIA_STORAGE_ROOT = "E:/vid/vid/storage/media";
@@ -59,7 +59,7 @@ export function getMediaStorageRoot(): string {
 }
 
 export async function getCmsRuntimeConfig(
-  db: AppDatabase,
+  db: DbOrTx,
 ): Promise<CmsRuntimeConfig> {
   const rows = await db
     .select({
@@ -107,27 +107,22 @@ export async function getCmsRuntimeConfig(
 }
 
 export async function upsertCmsSetting(
-  db: AppDatabase,
+  db: DbOrTx,
   key: "max_upload_mb" | "max_video_clip_seconds",
   value: string,
   userId: number,
 ): Promise<void> {
-  const [existing] = await db
-    .select({ key: adminSettings.key })
-    .from(adminSettings)
-    .where(eq(adminSettings.key, key))
-    .limit(1);
-
-  if (existing) {
-    await db
-      .update(adminSettings)
-      .set({ value, updatedBy: userId })
-      .where(eq(adminSettings.key, key));
-  } else {
-    await db.insert(adminSettings).values({
+  await db
+    .insert(adminSettings)
+    .values({
       key,
       value,
       updatedBy: userId,
+    })
+    .onDuplicateKeyUpdate({
+      set: {
+        value: sql`VALUES(setting_value)`,
+        updatedBy: sql`VALUES(updated_by)`,
+      },
     });
-  }
 }

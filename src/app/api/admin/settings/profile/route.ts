@@ -1,8 +1,13 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { and, eq, ne } from "drizzle-orm";
 import { getDb, adminUsers } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  readJsonBody,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 const profileSchema = z.object({
   name: z
@@ -14,29 +19,19 @@ const profileSchema = z.object({
 });
 
 export async function PATCH(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const { session } = auth;
+  const bodyRes = await readJsonBody(request, 16 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = profileSchema.safeParse(body);
+  const parsed = profileSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid profile values." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+    return apiError(
+      parsed.error.issues[0]?.message ?? "Invalid profile values.",
+      400,
+      { code: "VALIDATION_ERROR" },
     );
   }
 
@@ -44,48 +39,55 @@ export async function PATCH(request: Request) {
 
   try {
     const db = getDb();
-    const [duplicate] = await db
-      .select({ id: adminUsers.id })
-      .from(adminUsers)
-      .where(
-        and(
-          eq(adminUsers.email, normalizedEmail),
-          ne(adminUsers.id, session.user.id),
-        ),
-      )
-      .limit(1);
 
-    if (duplicate) {
-      return NextResponse.json(
-        { error: "Another administrator already uses this email address." },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
+    const conflict = await db.transaction(async (tx) => {
+      const [duplicate] = await tx
+        .select({ id: adminUsers.id })
+        .from(adminUsers)
+        .where(
+          and(
+            eq(adminUsers.email, normalizedEmail),
+            ne(adminUsers.id, session.user.id),
+          ),
+        )
+        .limit(1);
+
+      if (duplicate) {
+        return true;
+      }
+
+      await tx
+        .update(adminUsers)
+        .set({
+          name: parsed.data.name,
+          email: normalizedEmail,
+        })
+        .where(eq(adminUsers.id, session.user.id));
+
+      return false;
+    });
+
+    if (conflict) {
+      return apiError(
+        "Another administrator already uses this email address.",
+        409,
+        { code: "EMAIL_CONFLICT" },
       );
     }
 
-    await db
-      .update(adminUsers)
-      .set({
+    return apiJson({
+      ok: true,
+      profile: {
+        id: session.user.id,
         name: parsed.data.name,
         email: normalizedEmail,
-      })
-      .where(eq(adminUsers.id, session.user.id));
-
-    return NextResponse.json(
-      {
-        ok: true,
-        profile: {
-          id: session.user.id,
-          name: parsed.data.name,
-          email: normalizedEmail,
-        },
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    });
   } catch (err) {
-    console.error("[api/admin/settings/profile] PATCH error:", err);
-    return NextResponse.json(
-      { error: "Failed to update admin profile." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/settings/profile",
+      err,
+      "Failed to update admin profile.",
     );
   }
 }

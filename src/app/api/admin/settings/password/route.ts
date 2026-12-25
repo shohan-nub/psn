@@ -1,9 +1,24 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { getDb, adminUsers } from "@/db";
 import { hashPassword, verifyPassword } from "@/server/auth/password";
-import { requireAdminApi, revokeOtherSessions } from "@/server/auth/session";
+import {
+  checkPasswordChangeRateLimit,
+  clearFailedPasswordChange,
+  getClientIp,
+  recordFailedPasswordChange,
+} from "@/server/auth/rateLimit";
+import {
+  buildSessionCookieOptions,
+  rotateAllUserSessions,
+} from "@/server/auth/session";
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  readJsonBody,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 const passwordSchema = z.object({
   currentPassword: z.string().min(1, "Current password is required.").max(256),
@@ -11,40 +26,52 @@ const passwordSchema = z.object({
     .string()
     .min(10, "New password must be at least 10 characters long.")
     .max(256),
-  confirmPassword: z.string().min(1, "Please confirm your new password."),
+  confirmPassword: z.string().min(1, "Please confirm your new password.").max(256),
 });
 
 export async function POST(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
+
+  const { session } = auth;
+  const ip = getClientIp(request);
+
+  const limit = checkPasswordChangeRateLimit(ip, session.user.id);
+  if (!limit.allowed) {
+    return apiError(
+      `Too many incorrect password attempts. Try again in ${Math.ceil(limit.retryAfterSec / 60)} minute(s).`,
+      429,
+      {
+        code: "RATE_LIMITED",
+        extra: { retryAfterSec: limit.retryAfterSec },
+        headers: { "Retry-After": String(limit.retryAfterSec) },
+      },
     );
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const bodyRes = await readJsonBody(request, 16 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = passwordSchema.safeParse(body);
+  const parsed = passwordSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid password input." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+    return apiError(
+      parsed.error.issues[0]?.message ?? "Invalid password input.",
+      400,
+      { code: "VALIDATION_ERROR" },
     );
   }
 
   if (parsed.data.newPassword !== parsed.data.confirmPassword) {
-    return NextResponse.json(
-      { error: "New password and confirmation do not match." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+    return apiError("New password and confirmation do not match.", 400, {
+      code: "VALIDATION_ERROR",
+    });
+  }
+
+  if (parsed.data.newPassword === parsed.data.currentPassword) {
+    return apiError(
+      "New password must be different from your current password.",
+      400,
+      { code: "VALIDATION_ERROR" },
     );
   }
 
@@ -57,10 +84,7 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (!user) {
-      return NextResponse.json(
-        { error: "Admin user not found." },
-        { status: 404, headers: { "Cache-Control": "no-store" } },
-      );
+      return apiError("Admin user not found.", 404);
     }
 
     const valid = await verifyPassword(
@@ -68,30 +92,43 @@ export async function POST(request: Request) {
       parsed.data.currentPassword,
     );
     if (!valid) {
-      return NextResponse.json(
-        { error: "Current password is incorrect." },
-        { status: 400, headers: { "Cache-Control": "no-store" } },
-      );
+      recordFailedPasswordChange(ip, session.user.id);
+      return apiError("Current password is incorrect.", 400, {
+        code: "INVALID_CURRENT_PASSWORD",
+      });
     }
 
+    clearFailedPasswordChange(ip, session.user.id);
     const nextHash = await hashPassword(parsed.data.newPassword);
 
-    await db
-      .update(adminUsers)
-      .set({ passwordHash: nextHash })
-      .where(eq(adminUsers.id, session.user.id));
+    // Atomically update password hash, invalidate all previous sessions, and
+    // rotate the current session token to prevent session fixation.
+    const rotated = await db.transaction(async (tx) => {
+      await tx
+        .update(adminUsers)
+        .set({ passwordHash: nextHash })
+        .where(eq(adminUsers.id, session.user.id));
 
-    await revokeOtherSessions(session.user.id, session.sessionId);
+      return rotateAllUserSessions(
+        {
+          userId: session.user.id,
+          ipAddress: ip,
+          userAgent: request.headers.get("user-agent"),
+        },
+        tx,
+      );
+    });
 
-    return NextResponse.json(
-      { ok: true },
-      { headers: { "Cache-Control": "no-store" } },
+    const response = apiJson({ ok: true });
+    response.cookies.set(
+      buildSessionCookieOptions(request, rotated.rawToken, rotated.expiresAt),
     );
+    return response;
   } catch (err) {
-    console.error("[api/admin/settings/password] POST error:", err);
-    return NextResponse.json(
-      { error: "Failed to change password." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/settings/password",
+      err,
+      "Failed to change password.",
     );
   }
 }

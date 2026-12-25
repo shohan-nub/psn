@@ -1,21 +1,27 @@
-import { NextResponse } from "next/server";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { getDb, mediaAssets, mediaProcessingJobs } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import { getCmsRuntimeConfig } from "@/server/settings/config";
+import {
+  apiJson,
+  buildPaginationMeta,
+  handleApiError,
+  parsePaginationParams,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
-export async function GET() {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+export async function GET(request: Request) {
+  const auth = await requireAuthorizedAdmin(request, { checkOrigin: false });
+  if (!auth.ok) return auth.response;
+
+  const url = new URL(request.url);
+  const pagination = parsePaginationParams(url, {
+    defaultLimit: 50,
+    maxLimit: 200,
+  });
 
   try {
     const db = getDb();
-    const [jobs, config] = await Promise.all([
+    const [rows, countRows, config] = await Promise.all([
       db
         .select({
           id: mediaProcessingJobs.id,
@@ -45,26 +51,39 @@ export async function GET() {
           eq(mediaProcessingJobs.assetId, mediaAssets.id),
         )
         .orderBy(desc(mediaProcessingJobs.createdAt), desc(mediaProcessingJobs.id))
-        .limit(50),
+        .limit(pagination.limit)
+        .offset(pagination.offset),
+      db
+        .select({ total: sql<number>`COUNT(*)` })
+        .from(mediaProcessingJobs),
       getCmsRuntimeConfig(db),
     ]);
 
-    return NextResponse.json(
-      {
-        jobs,
-        config: {
-          maxUploadMb: config.maxUploadMb,
-          maxVideoClipSeconds: config.maxVideoClipSeconds,
-          storageRoot: config.storageRoot,
-        },
+    const total = Number(countRows[0]?.total ?? 0);
+
+    const jobs = rows.map(({ posterRelPath, ...rest }) => ({
+      ...rest,
+      hasPoster: Boolean(posterRelPath),
+    }));
+
+    return apiJson({
+      jobs,
+      pagination: buildPaginationMeta({
+        page: pagination.page,
+        limit: pagination.limit,
+        total,
+      }),
+      config: {
+        maxUploadMb: config.maxUploadMb,
+        maxVideoClipSeconds: config.maxVideoClipSeconds,
+        storageLabel: "Managed Local Volume (storage/media)",
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    });
   } catch (err) {
-    console.error("[api/admin/jobs] GET error:", err);
-    return NextResponse.json(
-      { error: "Failed to load processing jobs." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/jobs",
+      err,
+      "Failed to load processing jobs.",
     );
   }
 }

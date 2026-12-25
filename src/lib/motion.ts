@@ -42,6 +42,9 @@ export const PSN_SPRING = {
 /** Window event emitted only on state transitions when opaque ash covers PrismFlow. */
 export const PRISM_COVER_EVENT = "psn:prism-cover";
 
+/** Window event emitted only on state transitions when WhatWeCreate veils SpatialGallery. */
+export const SPATIAL_PAUSE_EVENT = "psn:spatial-pause";
+
 import * as React from "react";
 
 const REDUCED_QUERY = "(prefers-reduced-motion: reduce)";
@@ -95,7 +98,9 @@ export function useNearViewport(
     const io = new IntersectionObserver(
       (entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setNear(true);
+          React.startTransition(() => {
+            setNear(true);
+          });
           io.disconnect();
         }
       },

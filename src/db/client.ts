@@ -3,6 +3,10 @@ import { drizzle, type MySql2Database } from "drizzle-orm/mysql2";
 import * as schema from "./schema";
 
 export type AppDatabase = MySql2Database<typeof schema>;
+export type AppTransaction = Parameters<
+  Parameters<AppDatabase["transaction"]>[0]
+>[0];
+export type DbOrTx = AppDatabase | AppTransaction;
 
 type DbGlobal = typeof globalThis & {
   __psnDbPool?: mysql.Pool;
@@ -27,11 +31,15 @@ export function getPool(): mysql.Pool {
       uri: getDatabaseUrl(),
       waitForConnections: true,
       connectionLimit: 10,
-      queueLimit: 0,
+      maxIdle: 5,
+      idleTimeout: 60_000,
+      queueLimit: 50,
+      connectTimeout: 10_000,
       enableKeepAlive: true,
       keepAliveInitialDelay: 10_000,
       charset: "utf8mb4",
       timezone: "Z",
+      decimalNumbers: true,
     });
   }
   return globalForDb.__psnDbPool;
@@ -56,9 +64,10 @@ export async function checkDatabaseHealth(): Promise<DatabaseHealth> {
   const startedAt = Date.now();
   try {
     const pool = getPool();
-    const [rows] = await pool.query<mysql.RowDataPacket[]>(
-      "SELECT VERSION() AS version, DATABASE() AS dbName",
-    );
+    const [rows] = await pool.query<mysql.RowDataPacket[]>({
+      sql: "SELECT VERSION() AS version, DATABASE() AS dbName",
+      timeout: 5_000,
+    });
     const row = rows[0];
     return {
       ok: true,
@@ -68,12 +77,14 @@ export async function checkDatabaseHealth(): Promise<DatabaseHealth> {
       error: null,
     };
   } catch (err) {
+    console.error("[db/client] Health check failed:", err);
     return {
       ok: false,
       latencyMs: Date.now() - startedAt,
       version: null,
       database: null,
-      error: err instanceof Error ? err.message : "Database connection failed",
+      // Never expose host, port, credentials, or driver stack details to clients
+      error: "Database connection unavailable.",
     };
   }
 }

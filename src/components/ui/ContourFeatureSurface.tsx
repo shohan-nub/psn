@@ -310,10 +310,11 @@ function ContourCanvas({
       else startLoop();
     };
 
-    size();
+    // Let ResizeObserver deliver initial `contentRect` without forcing layout.
     const ro = new ResizeObserver((entries) => {
       const cr = entries[0]?.contentRect;
-      size(cr?.width, cr?.height);
+      if (!cr || cr.width <= 0 || cr.height <= 0) return;
+      size(cr.width, cr.height);
       if (still || visible) draw();
     });
     ro.observe(el);

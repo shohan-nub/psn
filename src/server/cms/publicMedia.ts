@@ -60,7 +60,14 @@ export async function getPublicCmsMediaMap(): Promise<PublicCmsMediaMap> {
     const map: PublicCmsMediaMap = {};
 
     for (const row of rows) {
-      if (!row.assetId || !row.publicId || !row.kind) continue;
+      if (
+        !row.assetId ||
+        !row.publicId ||
+        !row.kind ||
+        row.status !== "ready"
+      ) {
+        continue;
+      }
 
       const hasProcessed =
         row.kind === "video" && fileExistsSafe(row.processedRelPath);

@@ -1,203 +1,194 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { getDb, mediaAssets, mediaSlots } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import { revalidatePublicCms } from "@/server/cms/revalidate";
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  parsePositiveIntId,
+  readJsonBody,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 const assignSchema = z.object({
   assetId: z.number().int().positive(),
 });
 
-function parseSlotId(raw: string): number | null {
-  const num = Number.parseInt(raw, 10);
-  if (!Number.isFinite(num) || num <= 0 || String(num) !== raw) return null;
-  return num;
-}
-
 export async function PUT(
   request: Request,
   context: { params: Promise<{ slotId: string }> },
 ) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
+  const { session } = auth;
   const { slotId: rawId } = await context.params;
-  const slotId = parseSlotId(rawId);
+  const slotId = parsePositiveIntId(rawId);
   if (!slotId) {
-    return NextResponse.json(
-      { error: "Invalid media slot id." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiError("Invalid media slot id.", 400, { code: "INVALID_ID" });
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const bodyRes = await readJsonBody(request, 16 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = assignSchema.safeParse(body);
+  const parsed = assignSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: "A valid assetId is required." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiError("A valid assetId is required.", 400, {
+      code: "VALIDATION_ERROR",
+    });
   }
 
   try {
     const db = getDb();
-    const [[slot], [asset]] = await Promise.all([
-      db
+
+    type AssignOutcome =
+      | { kind: "error"; status: number; code: string; message: string }
+      | { kind: "ok"; assetId: number };
+
+    const outcome = await db.transaction<AssignOutcome>(async (tx) => {
+      const [slot] = await tx
         .select()
         .from(mediaSlots)
         .where(eq(mediaSlots.id, slotId))
-        .limit(1),
-      db
+        .for("update")
+        .limit(1);
+
+      if (!slot) {
+        return {
+          kind: "error",
+          status: 404,
+          code: "NOT_FOUND",
+          message: "Media slot not found.",
+        };
+      }
+
+      const [asset] = await tx
         .select()
         .from(mediaAssets)
         .where(eq(mediaAssets.id, parsed.data.assetId))
-        .limit(1),
-    ]);
+        .for("update")
+        .limit(1);
 
-    if (!slot) {
-      return NextResponse.json(
-        { error: "Media slot not found." },
-        { status: 404, headers: { "Cache-Control": "no-store" } },
-      );
-    }
+      if (!asset) {
+        return {
+          kind: "error",
+          status: 404,
+          code: "NOT_FOUND",
+          message: "Selected media asset not found.",
+        };
+      }
 
-    if (!asset) {
-      return NextResponse.json(
-        { error: "Selected media asset not found." },
-        { status: 404, headers: { "Cache-Control": "no-store" } },
-      );
-    }
+      const acceptedMediaTypes =
+        slot.acceptedKind === "any"
+          ? (["image", "video"] as const)
+          : ([slot.acceptedKind] as const);
 
-    const acceptedMediaTypes =
-      slot.acceptedKind === "any"
-        ? (["image", "video"] as const)
-        : ([slot.acceptedKind] as const);
+      if (!(acceptedMediaTypes as readonly string[]).includes(asset.kind)) {
+        return {
+          kind: "error",
+          status: 400,
+          code: "INCOMPATIBLE_MEDIA_TYPE",
+          message: `"${slot.slotLabel}" only accepts ${acceptedMediaTypes.join(" or ")} files.`,
+        };
+      }
 
-    if (!(acceptedMediaTypes as readonly string[]).includes(asset.kind)) {
-      return NextResponse.json(
-        {
-          error: `"${slot.slotLabel}" only accepts ${acceptedMediaTypes.join(" or ")} files.`,
-        },
-        { status: 400, headers: { "Cache-Control": "no-store" } },
-      );
-    }
-
-    if (asset.kind === "video" && asset.status === "failed") {
-      return NextResponse.json(
-        {
-          error:
+      if (asset.kind === "video" && asset.status === "failed") {
+        return {
+          kind: "error",
+          status: 400,
+          code: "ASSET_FAILED",
+          message:
             "This video failed FFmpeg processing. Retry processing or upload another file before assigning.",
-        },
-        { status: 400, headers: { "Cache-Control": "no-store" } },
-      );
-    }
+        };
+      }
 
-    if (
-      asset.kind === "video" &&
-      (asset.status === "uploaded" || asset.status === "processing")
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Video is still processing with FFmpeg. Please wait until processing finishes before publishing.",
-        },
-        { status: 409, headers: { "Cache-Control": "no-store" } },
-      );
-    }
+      if (asset.status !== "ready") {
+        return {
+          kind: "error",
+          status: 409,
+          code: "ASSET_NOT_READY",
+          message:
+            asset.kind === "video"
+              ? "Video is still processing with FFmpeg. Please wait until processing finishes before publishing."
+              : "Selected media asset is not ready to publish.",
+        };
+      }
 
-    await db
-      .update(mediaSlots)
-      .set({
-        assetId: asset.id,
-        updatedBy: session.user.id,
-      })
-      .where(eq(mediaSlots.id, slotId));
+      await tx
+        .update(mediaSlots)
+        .set({
+          assetId: asset.id,
+          updatedBy: session.user.id,
+        })
+        .where(eq(mediaSlots.id, slotId));
+
+      return { kind: "ok", assetId: asset.id };
+    });
+
+    if (outcome.kind === "error") {
+      return apiError(outcome.message, outcome.status, { code: outcome.code });
+    }
 
     await revalidatePublicCms();
-
-    return NextResponse.json(
-      { ok: true, slotId, assetId: asset.id },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    return apiJson({ ok: true, slotId, assetId: outcome.assetId });
   } catch (err) {
-    console.error("[api/admin/sections/slots/[slotId]] PUT error:", err);
-    return NextResponse.json(
-      { error: "Failed to assign media to slot." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/sections/slots/[slotId] PUT",
+      err,
+      "Failed to assign media to slot.",
     );
   }
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ slotId: string }> },
 ) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
+  const { session } = auth;
   const { slotId: rawId } = await context.params;
-  const slotId = parseSlotId(rawId);
+  const slotId = parsePositiveIntId(rawId);
   if (!slotId) {
-    return NextResponse.json(
-      { error: "Invalid media slot id." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiError("Invalid media slot id.", 400, { code: "INVALID_ID" });
   }
 
   try {
     const db = getDb();
-    const [slot] = await db
-      .select({ id: mediaSlots.id })
-      .from(mediaSlots)
-      .where(eq(mediaSlots.id, slotId))
-      .limit(1);
+    const found = await db.transaction(async (tx) => {
+      const [slot] = await tx
+        .select({ id: mediaSlots.id })
+        .from(mediaSlots)
+        .where(eq(mediaSlots.id, slotId))
+        .for("update")
+        .limit(1);
 
-    if (!slot) {
-      return NextResponse.json(
-        { error: "Media slot not found." },
-        { status: 404, headers: { "Cache-Control": "no-store" } },
-      );
+      if (!slot) return false;
+
+      await tx
+        .update(mediaSlots)
+        .set({
+          assetId: null,
+          updatedBy: session.user.id,
+        })
+        .where(eq(mediaSlots.id, slotId));
+
+      return true;
+    });
+
+    if (!found) {
+      return apiError("Media slot not found.", 404);
     }
 
-    await db
-      .update(mediaSlots)
-      .set({
-        assetId: null,
-        updatedBy: session.user.id,
-      })
-      .where(eq(mediaSlots.id, slotId));
-
     await revalidatePublicCms();
-
-    return NextResponse.json(
-      { ok: true, slotId, assetId: null },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    return apiJson({ ok: true, slotId, assetId: null });
   } catch (err) {
-    console.error("[api/admin/sections/slots/[slotId]] DELETE error:", err);
-    return NextResponse.json(
-      { error: "Failed to clear media slot assignment." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/sections/slots/[slotId] DELETE",
+      err,
+      "Failed to clear media slot assignment.",
     );
   }
 }

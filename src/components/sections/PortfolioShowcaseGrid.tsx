@@ -40,6 +40,12 @@ export interface PortfolioShowcaseGridProps {
   items?: readonly PortfolioItem[];
   categories?: readonly PortfolioCategory[];
   categoryMedia?: Partial<Record<PortfolioCategoryId, ResolvedSlotMedia | null>>;
+  /**
+   * When false, mounts only the lightweight aspect-locked card shells and
+   * pin-spacer geometry so zero gallery images/videos are requested before
+   * the user approaches `#work`.
+   */
+  mediaReady?: boolean;
 }
 
 /**
@@ -58,6 +64,7 @@ export function PortfolioShowcaseGrid({
   items = portfolioItems,
   categories = portfolioCategories,
   categoryMedia,
+  mediaReady = true,
 }: PortfolioShowcaseGridProps) {
   const rootRef = React.useRef<HTMLDivElement>(null);
   const pinStageRef = React.useRef<HTMLDivElement>(null);
@@ -118,13 +125,22 @@ export function PortfolioShowcaseGrid({
     }
 
     let cancelled = false;
+    let cancelPinIdle: (() => void) | null = null;
     let ctx: { revert: () => void } | null = null;
 
-    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
-      if (cancelled) return;
-      const { gsap } = ensureGsapScrollTrigger();
+    void import("@/lib/gsap-sync").then(
+      ({ ensureGsapScrollTrigger, scheduleIdlePinSetup }) => {
+        if (cancelled) return;
+        const { gsap } = ensureGsapScrollTrigger();
 
-      ctx = gsap.context(() => {
+        // Build pin-spacer via the serialized idle pin queue (priority 20:
+        // runs after WhatWeCreate and before CinematicVideoSection) so DOM
+        // wrapping & `getComputedStyle` never happen mid-scroll or collide
+        // with sibling pin setups.
+        cancelPinIdle = scheduleIdlePinSetup(() => {
+          cancelPinIdle = null;
+          if (cancelled) return;
+          ctx = gsap.context(() => {
         const stage = pinStageRef.current;
         const viewport = galleryViewportRef.current;
         if (!stage || !viewport) return;
@@ -203,11 +219,13 @@ export function PortfolioShowcaseGrid({
         if (tl.scrollTrigger) {
           pinTriggerRef.current = tl.scrollTrigger;
         }
-      }, rootRef);
+        }, rootRef);
+      }, 20);
     });
 
     return () => {
       cancelled = true;
+      cancelPinIdle?.();
       pinTriggerRef.current = null;
       ctx?.revert();
     };
@@ -251,7 +269,9 @@ export function PortfolioShowcaseGrid({
   const nextCategoryIndex = (safeIndex + 1) % categories.length;
   const nextMobileCategory = categories[nextCategoryIndex]!;
 
-  const activeCategoryMedia = categoryMedia?.[activeCategory.id] ?? null;
+  const activeCategoryMedia = mediaReady
+    ? (categoryMedia?.[activeCategory.id] ?? null)
+    : null;
 
   /**
    * Minimal, spacious editorial portfolio interface inside `PixelPhoneFrame`.
@@ -515,7 +535,11 @@ export function PortfolioShowcaseGrid({
                         className="flex flex-col gap-5 will-change-transform xl:gap-6"
                       >
                         {colItems.map((item) => (
-                          <PortfolioShowcaseCard key={item.id} item={item} />
+                          <PortfolioShowcaseCard
+                            key={item.id}
+                            item={item}
+                            renderMedia={mediaReady}
+                          />
                         ))}
                       </div>
                     ))}
@@ -602,7 +626,11 @@ export function PortfolioShowcaseGrid({
                         className="flex flex-col gap-4 will-change-transform"
                       >
                         {colItems.map((item) => (
-                          <PortfolioShowcaseCard key={item.id} item={item} />
+                          <PortfolioShowcaseCard
+                            key={item.id}
+                            item={item}
+                            renderMedia={mediaReady}
+                          />
                         ))}
                       </div>
                     ))}
@@ -653,6 +681,7 @@ export function PortfolioShowcaseGrid({
                       key={item.id}
                       item={item}
                       compactWidth
+                      renderMedia={mediaReady}
                     />
                   ))}
                 </motion.div>

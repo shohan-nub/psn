@@ -19,6 +19,7 @@ import * as React from "react";
 import { type ClassValue, clsx } from "clsx";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { twMerge } from "tailwind-merge";
+import { scheduleIdleTask, SPATIAL_PAUSE_EVENT } from "@/lib/motion";
 import {
   isFastScrolling,
   nudgeWebGLQueue,
@@ -344,9 +345,11 @@ export const SpatialGallery = React.forwardRef<
   // Zero-re-render visibility & fast-scroll refs so rapid scroll crossings
   // never trigger React reconciliations or rAF teardown churn.
   const visibleRef = React.useRef(false);
-  const initNearRef = React.useRef(false);
+  const pausedPropRef = React.useRef(paused);
+  pausedPropRef.current = paused;
+  const externalPausedRef = React.useRef(false);
   const pausedRef = React.useRef(paused);
-  pausedRef.current = paused;
+  pausedRef.current = paused || externalPausedRef.current;
   const fastScrollRef = React.useRef(false);
   const syncLoopRef = React.useRef<(() => void) | null>(null);
   const [epoch, setEpoch] = React.useState(0);
@@ -492,14 +495,13 @@ export const SpatialGallery = React.forwardRef<
     };
   }, [push, interactive]);
 
-  // Ref-based IntersectionObservers: zero React state churn during rapid scroll.
-  // `initNearRef` allows quiet idle WebGL warm-up within 160px of the viewport,
-  // while `visibleRef` strictly runs the rAF loop only while actually on screen.
+  // Ref-based IntersectionObserver: zero React state churn during rapid scroll.
+  // Both WebGL context creation and the rAF loop are gated strictly on actual
+  // viewport visibility — never creating an invisible GPU context while idle.
   React.useEffect(() => {
     const node = root.current;
     if (!node || typeof IntersectionObserver === "undefined") {
       visibleRef.current = true;
-      initNearRef.current = true;
       nudgeWebGLQueue();
       syncLoopRef.current?.();
       return;
@@ -510,26 +512,15 @@ export const SpatialGallery = React.forwardRef<
         const next = !!entry?.isIntersecting;
         if (visibleRef.current === next) return;
         visibleRef.current = next;
-        if (next) nudgeWebGLQueue();
+        nudgeWebGLQueue();
         syncLoopRef.current?.();
       },
-      { threshold: 0.01 },
-    );
-    const ioNear = new IntersectionObserver(
-      ([entry]) => {
-        const next = !!entry?.isIntersecting;
-        if (initNearRef.current === next) return;
-        initNearRef.current = next;
-        if (next) nudgeWebGLQueue();
-      },
-      { rootMargin: "160px 0px", threshold: 0.01 },
+      { threshold: 0.05 },
     );
 
     ioVisible.observe(node);
-    ioNear.observe(node);
     return () => {
       ioVisible.disconnect();
-      ioNear.disconnect();
     };
   }, []);
 
@@ -544,9 +535,29 @@ export const SpatialGallery = React.forwardRef<
   }, []);
 
   React.useEffect(() => {
-    pausedRef.current = paused;
+    pausedPropRef.current = paused;
+    pausedRef.current = paused || externalPausedRef.current;
     syncLoopRef.current?.();
   }, [paused]);
+
+  // Ref-based pause event listener so GSAP scroll timelines can pause/resume
+  // WebGL rendering when veiled without triggering a React re-render mid-scroll.
+  React.useEffect(() => {
+    const onSpatialPause = (e: Event) => {
+      const next = Boolean(
+        (e as CustomEvent<{ paused?: boolean }>).detail?.paused,
+      );
+      if (externalPausedRef.current === next) return;
+      externalPausedRef.current = next;
+      pausedRef.current = pausedPropRef.current || next;
+      syncLoopRef.current?.();
+    };
+    window.addEventListener(SPATIAL_PAUSE_EVENT, onSpatialPause);
+    return () => {
+      externalPausedRef.current = false;
+      window.removeEventListener(SPATIAL_PAUSE_EVENT, onSpatialPause);
+    };
+  }, []);
 
   // The renderer. WebGL context creation is decoupled from module import and
   // scheduled sequentially on an idle slice (never during active/rapid scroll).
@@ -600,8 +611,9 @@ export const SpatialGallery = React.forwardRef<
       gl.linkProgram(prog);
       gl.deleteShader(vs);
       gl.deleteShader(fs);
-      let readyToDraw = !parallelExt;
+      let readyToDraw = false;
       let pollRaf = 0;
+      let cancelBindIdle: (() => void) | null = null;
       let quadBuf: WebGLBuffer | null = null;
       let U: Record<string, WebGLUniformLocation | null> = {};
 
@@ -645,16 +657,24 @@ export const SpatialGallery = React.forwardRef<
         readyToDraw = true;
       };
 
+      const scheduleBindProgram = () => {
+        cancelBindIdle = scheduleIdleTask(() => {
+          cancelBindIdle = null;
+          if (lost || disposed) return;
+          bindProgramResources();
+          frameRef.current?.(0, 16);
+          syncLoopRef.current?.();
+        }, 140);
+      };
+
       if (!parallelExt) {
-        bindProgramResources();
+        scheduleBindProgram();
       } else {
         const poll = () => {
           pollRaf = 0;
           if (lost || disposed) return;
           if (gl.getProgramParameter(prog, parallelExt.COMPLETION_STATUS_KHR)) {
-            bindProgramResources();
-            frameRef.current?.(0, 16);
-            syncLoopRef.current?.();
+            scheduleBindProgram();
           } else {
             pollRaf = requestAnimationFrame(poll);
           }
@@ -719,7 +739,61 @@ export const SpatialGallery = React.forwardRef<
         t.aspect = w / h;
       };
 
-      // One texture per item (an image, or a video's poster), loaded as it arrives.
+      // Off-thread image decode + capped 1024px downscale via `createImageBitmap`,
+      // drained at most ONE `gl.texImage2D` upload per frame (paused during rapid
+      // scroll) to eliminate 50-127ms synchronous `img.onload` main-thread stalls.
+      interface QueuedTexUpload {
+        t: Tex;
+        src: TexImageSource;
+        w: number;
+        h: number;
+        bmp: ImageBitmap | null;
+      }
+      const pendingUploads: QueuedTexUpload[] = [];
+      const MAX_TEX_DIM = 1024;
+
+      const enqueueDecodedImage = (t: Tex, img: HTMLImageElement) => {
+        if (lost || disposed) return;
+        const nw = img.naturalWidth || 1;
+        const nh = img.naturalHeight || 1;
+        const scale = Math.min(1, MAX_TEX_DIM / Math.max(nw, nh));
+        const tw = Math.max(1, Math.round(nw * scale));
+        const th = Math.max(1, Math.round(nh * scale));
+
+        if (typeof createImageBitmap === "function") {
+          createImageBitmap(img, {
+            resizeWidth: tw,
+            resizeHeight: th,
+            resizeQuality: "medium",
+          })
+            .then((bmp) => {
+              if (lost || disposed) {
+                bmp.close();
+                return;
+              }
+              pendingUploads.push({ t, src: bmp, w: nw, h: nh, bmp });
+            })
+            .catch(() => {
+              if (!lost && !disposed) {
+                pendingUploads.push({ t, src: img, w: nw, h: nh, bmp: null });
+              }
+            });
+          return;
+        }
+
+        const pushImg = () => {
+          if (!lost && !disposed) {
+            pendingUploads.push({ t, src: img, w: nw, h: nh, bmp: null });
+          }
+        };
+        if (typeof img.decode === "function") {
+          img.decode().then(pushImg).catch(pushImg);
+        } else {
+          pushImg();
+        }
+      };
+
+      // One texture per item (an image, or a video's poster), decoded off-thread.
       const list = itemsRef.current;
       const texes: Tex[] = list.map((it) => {
         const t: Tex = { tex: makeTex(), ready: false, aspect: 1.4, shown: 0 };
@@ -728,8 +802,7 @@ export const SpatialGallery = React.forwardRef<
           const img = new Image();
           img.crossOrigin = "anonymous";
           img.decoding = "async";
-          img.onload = () =>
-            !lost && !disposed && upload(t, img, img.naturalWidth, img.naturalHeight);
+          img.onload = () => enqueueDecodedImage(t, img);
           img.src = first;
         }
         return t;
@@ -814,6 +887,12 @@ export const SpatialGallery = React.forwardRef<
 
       const frame = (time: number, deltaMs: number) => {
         if (lost || !readyToDraw || cssW <= 0 || cssH <= 0) return;
+        // Drain at most ONE pre-decoded texture per frame when not fast-scrolling
+        if (pendingUploads.length > 0 && !fastScrollRef.current) {
+          const job = pendingUploads.shift()!;
+          upload(job.t, job.src, job.w, job.h);
+          job.bmp?.close();
+        }
         const p = params.current;
         const dt = Math.min(0.05, Math.max(0, deltaMs / 1000));
         const m = motionState.current;
@@ -1159,8 +1238,12 @@ export const SpatialGallery = React.forwardRef<
       }
 
       cleanupWebGL = () => {
+        cancelBindIdle?.();
         if (pollRaf) cancelAnimationFrame(pollRaf);
         frameRef.current = null;
+        while (pendingUploads.length > 0) {
+          pendingUploads.pop()?.bmp?.close();
+        }
         ro.disconnect();
         el.removeEventListener("webglcontextlost", onLost);
         el.removeEventListener("webglcontextrestored", onRestored);
@@ -1183,8 +1266,8 @@ export const SpatialGallery = React.forwardRef<
       priority: 1,
       deferWhileScrolling: true,
       requireVisible: true,
-      maxWaitWhileVisibleMs: 1650,
-      isVisible: () => initNearRef.current || visibleRef.current,
+      maxWaitWhileVisibleMs: 1800,
+      isVisible: () => visibleRef.current,
       onInit: initWebGL,
     });
 

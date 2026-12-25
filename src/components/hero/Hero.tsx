@@ -5,6 +5,7 @@ import { Navbar } from "@/components/site/Navbar";
 import { ArrowUpRight } from "@/components/ui/icons";
 import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { HeroBackground } from "./HeroBackground";
+import { HeroScrollIndicator } from "./HeroScrollIndicator";
 import { HeroShowreelTrigger } from "./HeroShowreelTrigger";
 
 export interface HeroProps {
@@ -30,7 +31,7 @@ export function Hero({
       <Navbar logoSrc={logoSrc} />
 
       {/* Hero content centered inside the hollow core of the 3D liquid-glass ring */}
-      <div className="relative z-10 flex flex-1 items-center justify-center px-6 pb-4 pt-12 sm:pt-14">
+      <div className="relative z-10 flex flex-1 items-center justify-center px-6 pb-20 pt-12 sm:pb-24 sm:pt-14">
         <div
           data-hero-content
           className="flex w-full max-w-[250px] flex-col items-center text-center sm:max-w-[430px] md:max-w-[460px] lg:max-w-[480px] xl:max-w-[530px]"
@@ -82,6 +83,9 @@ export function Hero({
           </div>
         </div>
       </div>
+
+      {/* Lightweight mouse-scroll indicator centered near the bottom of Hero */}
+      <HeroScrollIndicator />
     </section>
   );
 }

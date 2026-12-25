@@ -1,10 +1,14 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
+
+const DEFAULT_FFMPEG_TIMEOUT_MS = 180_000; // 3 minutes hard processing ceiling
+const MIN_FFMPEG_TIMEOUT_MS = 15_000;
+const MAX_FFMPEG_TIMEOUT_MS = 600_000;
 
 export type BinarySource = "env" | "system" | "bundled" | "missing";
 
@@ -16,6 +20,12 @@ export interface ResolvedBinary {
 export interface FfmpegDiagnostics {
   ffmpeg: ResolvedBinary & { version: string | null };
   ffprobe: ResolvedBinary & { version: string | null };
+  ready: boolean;
+}
+
+export interface SafeFfmpegDiagnostics {
+  ffmpeg: { available: boolean; source: BinarySource; version: string | null };
+  ffprobe: { available: boolean; source: BinarySource; version: string | null };
   ready: boolean;
 }
 
@@ -38,7 +48,73 @@ const WINDOWS_FFMPEG_DIRS = [
     : "",
 ].filter(Boolean);
 
-async function findInPath(binaryName: "ffmpeg" | "ffprobe"): Promise<string | null> {
+function getTranscodeTimeoutMs(): number {
+  const raw = process.env.FFMPEG_TIMEOUT_MS?.trim();
+  if (!raw) return DEFAULT_FFMPEG_TIMEOUT_MS;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed)) return DEFAULT_FFMPEG_TIMEOUT_MS;
+  return Math.min(
+    MAX_FFMPEG_TIMEOUT_MS,
+    Math.max(MIN_FFMPEG_TIMEOUT_MS, parsed),
+  );
+}
+
+/**
+ * Strips Windows/POSIX filesystem paths from FFmpeg/FFprobe stderr excerpts so
+ * stored or API-returned error messages never leak internal server directories.
+ */
+export function sanitizeFfmpegError(raw: string): string {
+  return raw
+    .replace(/[A-Za-z]:\\[^\s'":]+/g, "[media-path]")
+    .replace(/[A-Za-z]:\/[^\s'":]+/g, "[media-path]")
+    .replace(/\/(?:var|home|srv|opt|etc|tmp|usr)\/[^\s'":]+/g, "[media-path]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 600);
+}
+
+/** Redacts absolute OS binary paths for API and Admin UI diagnostics. */
+export function toSafeFfmpegDiagnostics(
+  diag: FfmpegDiagnostics,
+): SafeFfmpegDiagnostics {
+  return {
+    ready: diag.ready,
+    ffmpeg: {
+      available: Boolean(diag.ffmpeg.path),
+      source: diag.ffmpeg.source,
+      version: diag.ffmpeg.version,
+    },
+    ffprobe: {
+      available: Boolean(diag.ffprobe.path),
+      source: diag.ffprobe.source,
+      version: diag.ffprobe.version,
+    },
+  };
+}
+
+function forceKillProcessTree(pid: number | undefined): void {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    try {
+      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } catch {
+      // process may already have exited
+    }
+    return;
+  }
+  try {
+    process.kill(pid, "SIGKILL");
+  } catch {
+    // ignore
+  }
+}
+
+async function findInPath(
+  binaryName: "ffmpeg" | "ffprobe",
+): Promise<string | null> {
   const cmd = process.platform === "win32" ? "where.exe" : "which";
   try {
     const { stdout } = await execFileAsync(cmd, [binaryName], {
@@ -55,12 +131,14 @@ async function findInPath(binaryName: "ffmpeg" | "ffprobe"): Promise<string | nu
   }
 }
 
-function getBundledBinaryPath(binaryName: "ffmpeg" | "ffprobe"): string | null {
+function getBundledBinaryPath(
+  binaryName: "ffmpeg" | "ffprobe",
+): string | null {
   try {
     const req = createRequire(import.meta.url);
     if (binaryName === "ffmpeg") {
       const mod = req("ffmpeg-static") as string | { default?: string } | null;
-      const candidate = typeof mod === "string" ? mod : mod?.default ?? null;
+      const candidate = typeof mod === "string" ? mod : (mod?.default ?? null);
       if (candidate && fs.existsSync(candidate)) return candidate;
     } else {
       const mod = req("ffprobe-static") as { path?: string } | null;
@@ -70,7 +148,6 @@ function getBundledBinaryPath(binaryName: "ffmpeg" | "ffprobe"): string | null {
     // ignore if package not available
   }
 
-  // Fallback check directly inside node_modules if bundler rewrote __dirname
   const cwd = process.cwd();
   if (binaryName === "ffmpeg") {
     const fallback = path.join(
@@ -115,7 +192,8 @@ export async function resolveBinary(
     return { path: fromPath, source: "system" };
   }
 
-  const exeName = process.platform === "win32" ? `${binaryName}.exe` : binaryName;
+  const exeName =
+    process.platform === "win32" ? `${binaryName}.exe` : binaryName;
   for (const dir of WINDOWS_FFMPEG_DIRS) {
     const candidate = path.join(dir, exeName);
     if (fs.existsSync(candidate)) {
@@ -131,7 +209,9 @@ export async function resolveBinary(
   return { path: null, source: "missing" };
 }
 
-async function readBinaryVersion(binPath: string | null): Promise<string | null> {
+async function readBinaryVersion(
+  binPath: string | null,
+): Promise<string | null> {
   if (!binPath) return null;
   try {
     const { stdout } = await execFileAsync(binPath, ["-version"], {
@@ -167,29 +247,38 @@ export async function probeVideoFile(absPath: string): Promise<VideoProbeInfo> {
   const ffprobe = await resolveBinary("ffprobe");
   if (!ffprobe.path) {
     throw new Error(
-      "FFprobe binary not found. Install native FFmpeg/FFprobe on Windows or set FFPROBE_PATH in .env.local.",
+      "FFprobe binary not found. Verify FFmpeg/FFprobe availability on the host.",
     );
   }
 
-  const { stdout } = await execFileAsync(
-    ffprobe.path,
-    [
-      "-v",
-      "error",
-      "-print_format",
-      "json",
-      "-show_format",
-      "-show_streams",
-      absPath,
-    ],
-    {
-      timeout: 30_000,
-      maxBuffer: 4 * 1024 * 1024,
-      windowsHide: true,
-    },
-  );
+  let stdout: string;
+  try {
+    const result = await execFileAsync(
+      ffprobe.path,
+      [
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_format",
+        "-show_streams",
+        absPath,
+      ],
+      {
+        timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+        windowsHide: true,
+      },
+    );
+    stdout = result.stdout;
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "FFprobe failed.";
+    throw new Error(
+      `Video inspection failed: ${sanitizeFfmpegError(rawMsg) || "corrupted or unsupported video stream"}`,
+    );
+  }
 
-  const parsed = JSON.parse(stdout) as {
+  let parsed: {
     format?: { duration?: string };
     streams?: Array<{
       codec_type?: string;
@@ -199,9 +288,18 @@ export async function probeVideoFile(absPath: string): Promise<VideoProbeInfo> {
       duration?: string;
     }>;
   };
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error("Video metadata could not be parsed by FFprobe.");
+  }
 
   const videoStream = parsed.streams?.find((s) => s.codec_type === "video");
-  const rawDuration = videoStream?.duration ?? parsed.format?.duration;
+  if (!videoStream) {
+    throw new Error("Uploaded file does not contain a valid video stream.");
+  }
+
+  const rawDuration = videoStream.duration ?? parsed.format?.duration;
   const durationNum = rawDuration ? Number.parseFloat(rawDuration) : Number.NaN;
 
   return {
@@ -210,14 +308,14 @@ export async function probeVideoFile(absPath: string): Promise<VideoProbeInfo> {
         ? Math.round(durationNum * 1000) / 1000
         : null,
     width:
-      typeof videoStream?.width === "number" && videoStream.width > 0
+      typeof videoStream.width === "number" && videoStream.width > 0
         ? videoStream.width
         : null,
     height:
-      typeof videoStream?.height === "number" && videoStream.height > 0
+      typeof videoStream.height === "number" && videoStream.height > 0
         ? videoStream.height
         : null,
-    codec: videoStream?.codec_name ?? null,
+    codec: videoStream.codec_name ?? null,
   };
 }
 
@@ -235,14 +333,18 @@ export async function transcodeVideoForWeb(params: {
   const ffmpeg = await resolveBinary("ffmpeg");
   if (!ffmpeg.path) {
     throw new Error(
-      "FFmpeg binary not found. Install native FFmpeg on Windows or set FFMPEG_PATH in .env.local.",
+      "FFmpeg binary not found. Verify FFmpeg availability on the host.",
     );
   }
 
+  const safeClipCap = Math.min(
+    60,
+    Math.max(1, Math.round(params.maxClipSeconds || 10)),
+  );
   const targetDurationSec =
     params.originalDurationSec && params.originalDurationSec > 0
-      ? Math.min(params.originalDurationSec, params.maxClipSeconds)
-      : params.maxClipSeconds;
+      ? Math.min(params.originalDurationSec, safeClipCap)
+      : safeClipCap;
 
   const ffmpegArgs = [
     "-y",
@@ -269,6 +371,8 @@ export async function transcodeVideoForWeb(params: {
     params.outputAbsPath,
   ];
 
+  const timeoutMs = getTranscodeTimeoutMs();
+
   await new Promise<void>((resolve, reject) => {
     const child = spawn(/*turbopackIgnore: true*/ ffmpeg.path!, ffmpegArgs, {
       windowsHide: true,
@@ -277,6 +381,31 @@ export async function transcodeVideoForWeb(params: {
 
     let stderrBuf = "";
     let lastReported = 5;
+    let settled = false;
+    let timedOut = false;
+
+    const killTimer = setTimeout(() => {
+      timedOut = true;
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        if (!settled) {
+          forceKillProcessTree(child.pid);
+        }
+      }, 2000).unref();
+    }, timeoutMs);
+    killTimer.unref();
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(killTimer);
+      if (err) reject(err);
+      else resolve();
+    };
 
     child.stdout.on("data", (chunk: Buffer) => {
       const text = chunk.toString("utf8");
@@ -308,16 +437,29 @@ export async function transcodeVideoForWeb(params: {
     });
 
     child.on("error", (err) => {
-      reject(new Error(`Failed to spawn FFmpeg: ${err.message}`));
+      finish(
+        new Error(
+          `Failed to launch FFmpeg: ${sanitizeFfmpegError(err.message)}`,
+        ),
+      );
     });
 
-    child.on("close", (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(
+    child.on("close", (code, signal) => {
+      if (timedOut) {
+        finish(
           new Error(
-            `FFmpeg exited with code ${code}: ${stderrBuf.trim().slice(-400)}`,
+            `FFmpeg transcoding timed out after ${Math.round(timeoutMs / 1000)}s.`,
+          ),
+        );
+        return;
+      }
+      if (code === 0) {
+        finish();
+      } else {
+        const tail = sanitizeFfmpegError(stderrBuf.slice(-400));
+        finish(
+          new Error(
+            `FFmpeg failed (code ${code ?? "null"}${signal ? `, signal ${signal}` : ""}): ${tail || "unknown encoding error"}`,
           ),
         );
       }
@@ -328,25 +470,32 @@ export async function transcodeVideoForWeb(params: {
 
   // Extract poster thumbnail from the optimized clip
   const posterTimestamp = Math.min(1, Math.max(0, targetDurationSec * 0.25));
-  await execFileAsync(
-    ffmpeg.path,
-    [
-      "-y",
-      "-ss",
-      posterTimestamp.toFixed(2),
-      "-i",
-      params.outputAbsPath,
-      "-frames:v",
-      "1",
-      "-q:v",
-      "3",
-      params.posterAbsPath,
-    ],
-    {
-      timeout: 30_000,
-      windowsHide: true,
-    },
-  );
+  try {
+    await execFileAsync(
+      ffmpeg.path,
+      [
+        "-y",
+        "-ss",
+        posterTimestamp.toFixed(2),
+        "-i",
+        params.outputAbsPath,
+        "-frames:v",
+        "1",
+        "-q:v",
+        "3",
+        params.posterAbsPath,
+      ],
+      {
+        timeout: 30_000,
+        windowsHide: true,
+      },
+    );
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "Poster frame failed.";
+    throw new Error(
+      `Poster generation failed: ${sanitizeFfmpegError(rawMsg)}`,
+    );
+  }
 
   params.onProgress?.(98);
 

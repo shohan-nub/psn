@@ -6,7 +6,7 @@ import {
   testimonialCategoryValues,
   testimonialRowValues,
   testimonials,
-  type AppDatabase,
+  type DbOrTx,
 } from "@/db";
 
 export const createTestimonialSchema = z.object({
@@ -102,7 +102,7 @@ export const updateTestimonialSchema = z
   });
 
 export async function validateProfileMediaAsset(
-  db: AppDatabase,
+  db: DbOrTx,
   mediaId: number | null | undefined,
 ): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
   if (mediaId == null) {
@@ -135,11 +135,19 @@ export async function validateProfileMediaAsset(
     };
   }
 
+  if (asset.status !== "ready") {
+    return {
+      ok: false,
+      status: 409,
+      error: "Selected profile image is not ready to publish.",
+    };
+  }
+
   return { ok: true };
 }
 
 export async function fetchEnrichedTestimonialById(
-  db: AppDatabase,
+  db: DbOrTx,
   id: number,
 ) {
   const [row] = await db

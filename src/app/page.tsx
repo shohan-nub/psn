@@ -6,7 +6,6 @@ import { FooterSection } from "@/components/sections/FooterSection";
 import { PortfolioShowcase } from "@/components/sections/PortfolioShowcase";
 import { StudioCapabilities } from "@/components/sections/StudioCapabilities";
 import { TestimonialMarqueeSection } from "@/components/sections/TestimonialMarqueeSection";
-import { TransitionMetrics } from "@/components/sections/TransitionMetrics";
 import { WhatWeCreate } from "@/components/sections/WhatWeCreate";
 import { UnifiedPrismBackdrop } from "@/components/site/UnifiedPrismBackdrop";
 import type { SpatialItem } from "@/components/spatial-gallery";
@@ -153,7 +152,6 @@ export default async function Home() {
           showreelMedia={heroShowreel}
           logoSrc={officialLogoSrc}
         />
-        <TransitionMetrics />
         <WhatWeCreate
           videoProductionMedia={videoProductionMedia}
           digitalMarketingMedia={digitalMarketingMedia}

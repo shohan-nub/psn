@@ -29,7 +29,7 @@ import { Footprints, HeartPulse, Moon } from "lucide-react";
 import { animate, motion, useAnimation, useInView, useMotionValue, useReducedMotion, useTransform, type Variants } from "motion/react";
 import { twMerge } from "tailwind-merge";
 import { PixelPhoneFrame } from "@/components/ui/PixelPhoneFrame";
-import { useHydratedReducedMotion } from "@/lib/motion";
+import { scheduleIdleTask, useHydratedReducedMotion } from "@/lib/motion";
 import { isFastScrolling, subscribeFastScroll } from "@/lib/webgl";
 import {
   shouldSkipAdaptiveFrame,
@@ -328,6 +328,18 @@ interface Ripple {
   t: number;
 }
 
+let sharedPhaseIdxCache: Uint8Array | null = null;
+function getSharedPhaseIdx(): Uint8Array {
+  if (!sharedPhaseIdxCache) {
+    const arr = new Uint8Array(4096);
+    for (let k = 0; k < 4096; k++) {
+      arr[k] = (hash(k, 17) * SIN_LUT_SIZE) & SIN_LUT_MASK;
+    }
+    sharedPhaseIdxCache = arr;
+  }
+  return sharedPhaseIdxCache;
+}
+
 /** The dithered pixel field. Draws into a canvas that fills its parent. */
 function PixelField({
   color,
@@ -361,9 +373,12 @@ function PixelField({
 
   React.useEffect(() => {
     const el = canvas.current!;
-    const ctx = el.getContext("2d", { alpha: true })!;
+    let ctx: CanvasRenderingContext2D | null = null;
     let w = 0;
     let h = 0;
+    let pendingCssW = 0;
+    let pendingCssH = 0;
+    let cancelBootIdle: (() => void) | null = null;
     let effectiveCell = cell;
     let unsubFrame: (() => void) | null = null;
     let visible = false;
@@ -372,11 +387,8 @@ function PixelField({
     const glow = { x: 0, y: 0, a: 0 };
     let idle = 0;
 
-    // Precomputed integer shimmer phase index per dot (0..255).
-    const phaseIdx = new Uint8Array(4096);
-    for (let k = 0; k < 4096; k++) {
-      phaseIdx[k] = (hash(k, 17) * SIN_LUT_SIZE) & SIN_LUT_MASK;
-    }
+    // Precomputed integer shimmer phase index per dot (0..255), shared across mounts.
+    const phaseIdx = getSharedPhaseIdx();
 
     // Pre-allocated cloud scratch arrays (zero per-frame allocations).
     const cloudX = new Float32Array(3);
@@ -391,9 +403,8 @@ function PixelField({
     const ripFade = new Float32Array(6);
 
     // Pre-allocated quantized alpha bucket buffers: [x, y, size] triples.
-    // Collapses ~5,000 individual ctx.globalAlpha + fillRect calls into <= 16
-    // batched Path2D/rect fills per frame with zero garbage allocation.
-    let bucketCap = 1024;
+    // Start compact (256 dots/bucket) to avoid mount-time MinorGC spikes; grows if needed.
+    let bucketCap = 256;
     const baseData: Float32Array[] = [];
     const baseLen = new Int32Array(ALPHA_BUCKETS);
     const accentData: Float32Array[] = [];
@@ -431,6 +442,7 @@ function PixelField({
       lens: Int32Array,
       fillColor: string,
     ) => {
+      if (!ctx) return;
       ctx.fillStyle = fillColor;
       for (let b = 0; b < ALPHA_BUCKETS; b++) {
         const len = lens[b]!;
@@ -469,21 +481,23 @@ function PixelField({
       }
     };
 
-    const size = (cwIn?: number, chIn?: number) => {
+    const size = (cwIn: number, chIn: number) => {
+      if (cwIn <= 0 || chIn <= 0) return;
+      if (!ctx) {
+        ctx = el.getContext("2d", { alpha: true });
+        if (!ctx) return;
+      }
       const lowCores =
         typeof navigator !== "undefined" &&
         (navigator.hardwareConcurrency || 8) <= 4;
-      const cw = cwIn ?? el.clientWidth;
-      const ch = chIn ?? el.clientHeight;
-      if (cw <= 0 || ch <= 0) return;
-      const isNarrow = cw < 520;
+      const isNarrow = cwIn < 520;
       // Adaptive grid pitch for mobile / low-core CPUs while running at full
       // native display refresh rate (60/90/120/144Hz) without fixed FPS caps.
       effectiveCell = isNarrow || lowCores ? Math.max(cell, 8) : cell;
       // Pixel squares are grid-aligned, so DPR = 1.0 stays crisp with zero excess fill.
       const dpr = 1;
-      w = cw;
-      h = ch;
+      w = cwIn;
+      h = chIn;
       const pw = Math.round(w * dpr);
       const ph = Math.round(h * dpr);
       if (el.width !== pw || el.height !== ph) {
@@ -494,7 +508,7 @@ function PixelField({
     };
 
     const draw = () => {
-      if (w <= 0 || h <= 0) return;
+      if (!ctx || w <= 0 || h <= 0) return;
       ctx.clearRect(0, 0, w, h);
 
       const start = reveal.current;
@@ -795,25 +809,41 @@ function PixelField({
       else startLoop();
     });
 
-    size();
+    // Defer initial 2D canvas backing-store allocation onto an idle slice so
+    // ResizeObserver delivery during scroll never blocks for ~65ms.
     const ro = new ResizeObserver((entries) => {
       const cr = entries[0]?.contentRect;
-      size(cr?.width, cr?.height);
+      if (!cr || cr.width <= 0 || cr.height <= 0) return;
+      pendingCssW = cr.width;
+      pendingCssH = cr.height;
+      if (!ctx) {
+        if (!cancelBootIdle) {
+          cancelBootIdle = scheduleIdleTask(() => {
+            cancelBootIdle = null;
+            size(pendingCssW, pendingCssH);
+            if (still) {
+              time = 3;
+              draw();
+            } else {
+              startLoop();
+            }
+          }, 110);
+        }
+        return;
+      }
+      size(cr.width, cr.height);
       if (still) draw();
     });
     ro.observe(el);
     const io = new IntersectionObserver(([e]) => {
       visible = !!e?.isIntersecting;
-      if (visible) startLoop();
+      if (visible && ctx) startLoop();
       else stopLoop();
     });
     io.observe(el);
     document.addEventListener("visibilitychange", onVisibility);
-    if (still) {
-      time = 3;
-      draw();
-    } else startLoop();
     return () => {
+      cancelBootIdle?.();
       stopLoop();
       unsubFast();
       ro.disconnect();

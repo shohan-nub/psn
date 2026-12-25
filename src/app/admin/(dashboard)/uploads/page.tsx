@@ -14,7 +14,7 @@ async function UploadsLoader() {
     <UploadsClient
       initialMaxUploadMb={config.maxUploadMb}
       initialMaxClipSeconds={config.maxVideoClipSeconds}
-      storageRoot={config.storageRoot}
+      storageRoot="Managed Local Volume (storage/media)"
     />
   );
 }

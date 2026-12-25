@@ -23,7 +23,7 @@ export interface PsnGlobeCardProps {
  */
 export function PsnGlobeCard({ className }: PsnGlobeCardProps) {
   const stageRef = React.useRef<HTMLDivElement>(null);
-  const nearViewport = useNearViewport(stageRef, "650px 0px");
+  const nearViewport = useNearViewport(stageRef, "240px 0px");
   const still = useHydratedReducedMotion();
 
   return (

@@ -44,8 +44,8 @@ interface AssignedAsset {
   height: number | null;
   originalDurationSec: number | null;
   processedDurationSec: number | null;
-  processedRelPath: string | null;
-  posterRelPath: string | null;
+  hasProcessed: boolean;
+  hasPoster: boolean;
   processingProgress?: number;
 }
 
@@ -819,7 +819,7 @@ export function SectionManagerClient() {
                                     className="h-full w-full object-cover"
                                     loading="lazy"
                                   />
-                                ) : asset.posterRelPath ? (
+                                ) : asset.hasPoster ? (
                                   <>
                                     {/* eslint-disable-next-line @next/next/no-img-element */}
                                     <img
@@ -1126,7 +1126,7 @@ export function SectionManagerClient() {
                             const thumb =
                               asset.kind === "image"
                                 ? `/api/admin/media/${asset.id}/file?variant=original`
-                                : asset.posterRelPath
+                                : asset.hasPoster
                                   ? `/api/admin/media/${asset.id}/file?variant=poster`
                                   : null;
 
@@ -1313,12 +1313,12 @@ export function SectionManagerClient() {
                           <video
                             key={`${stagedAsset.id}-${stagedAsset.status}`}
                             src={`/api/admin/media/${stagedAsset.id}/file?variant=${
-                              stagedAsset.processedRelPath
+                              stagedAsset.hasProcessed
                                 ? "processed"
                                 : "original"
                             }`}
                             poster={
-                              stagedAsset.posterRelPath
+                              stagedAsset.hasPoster
                                 ? `/api/admin/media/${stagedAsset.id}/file?variant=poster`
                                 : undefined
                             }

@@ -31,6 +31,7 @@ import {
 import {
   getRingUniformLocations,
   RING_FRAGMENT_SHADER,
+  RING_INTRO_DURATION,
   RING_VERTEX_SHADER,
   uploadRingFrameUniforms,
   type RingUniformLocations,
@@ -127,9 +128,9 @@ void main(){
   if(uCalm>.001){
     float heroY=1.0-((gl_FragCoord.y-uScrollY)/max(r.y,1.0));
     float topCalm=smoothstep(0.24,0.0,heroY)*0.78;
-    vec2 centerDelta=vec2((uv.x-0.5)/0.36,(heroY-0.53)/0.40);
-    float centerCalm=smoothstep(1.0,0.0,length(centerDelta))*0.68;
-    float calmMask=clamp(max(topCalm,centerCalm),0.0,0.85)*uCalm;
+    vec2 centerDelta=vec2((uv.x-0.5)/0.32,(heroY-0.53)/0.35);
+    float centerCalm=smoothstep(1.0,0.0,length(centerDelta))*0.64;
+    float calmMask=clamp(max(topCalm,centerCalm),0.0,0.82)*uCalm;
     o=mix(o,bg,calmMask);
   }
   gl_FragColor=vec4(o,1.);
@@ -302,6 +303,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       let disposed = false;
       let cancelPrismIdle: (() => void) | null = null;
       let cancelRingIdle: (() => void) | null = null;
+      let cancelRingFinalizeIdle: (() => void) | null = null;
       let pollRaf = 0;
       let ringPollRaf = 0;
       let unsubFrame: (() => void) | null = null;
@@ -321,9 +323,10 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
       let activeDpr = 1;
       let scrollYCached = typeof window !== "undefined" ? window.scrollY : 0;
 
-      // Shared Hero Ring interactive state (only active when enableHeroRing === true)
+      // Shared Hero Ring interactive + one-time cinematic opening state
       let ringElapsed = 0;
-      let ringOpacity = 0;
+      let ringIntroElapsed = 0;
+      let ringOpacity = 1;
       const ringPtrTarget = { x: 0, y: 0 };
       const ringPtrCurr = { x: 0, y: 0 };
       const ringLocalTarget = { x: 0, y: 0 };
@@ -550,12 +553,12 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             lastCssW = wCss;
             lastCssH = hCss;
             const isNarrow = wCss < 768;
-            // Balanced crisp DPR for shared PrismFlow + Hero LiquidGlassRing pass
+            // Crisp yet GPU-balanced DPR for shared PrismFlow + Hero LiquidGlassRing pass
             const cap = params.current.enableHeroRing
               ? isNarrow
-                ? 0.72
+                ? 1.05
                 : lowCores
-                  ? 0.85
+                  ? 0.9
                   : 1.0
               : isNarrow
                 ? 0.55
@@ -650,6 +653,9 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                 interact: ringInteractCurr,
                 scrollOffsetPx,
                 opacity: stillRef.current ? 1 : ringOpacity,
+                introProgress: stillRef.current
+                  ? 1
+                  : Math.min(1, ringIntroElapsed / RING_INTRO_DURATION),
               });
               ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
               ctx.disable(ctx.BLEND);
@@ -695,8 +701,14 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
             if (params.current.enableHeroRing && ringReady) {
               applyPendingRingPointer();
               ringElapsed += dt * params.current.heroRingSpeed;
+              if (ringIntroElapsed < RING_INTRO_DURATION) {
+                ringIntroElapsed = Math.min(
+                  RING_INTRO_DURATION,
+                  ringIntroElapsed + dt,
+                );
+              }
               if (ringOpacity < 1) {
-                ringOpacity = Math.min(1, ringOpacity + dt * 2.4);
+                ringOpacity = Math.min(1, ringOpacity + dt * 3.0);
               }
               const followRate = ringInteractTarget > 0 ? 2.3 : 1.45;
               const sPtr = 1 - Math.exp(-dt * followRate);
@@ -800,9 +812,41 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                   return;
                 }
                 ringLoc = getRingUniformLocations(ctx, rProgram);
+                // Warm up ANGLE/D3D11 blended graphics pipeline state object on a
+                // 1x1 viewport inside this idle slice (1 pixel instead of 1.3M pixels
+                // inside FireAnimationFrame), eliminating the first-draw frame spike.
+                ctx.viewport(0, 0, 1, 1);
+                ctx.enable(ctx.BLEND);
+                ctx.blendFunc(ctx.ONE, ctx.ONE_MINUS_SRC_ALPHA);
+                ctx.useProgram(rProgram);
+                lastBoundProg = rProgram;
+                uploadRingFrameUniforms(ctx, ringLoc, {
+                  width: cw,
+                  height: ch,
+                  elapsed: ringElapsed,
+                  px: 0,
+                  py: 0,
+                  ringPtrX: 0,
+                  ringPtrY: 0,
+                  velX: 0,
+                  velY: 0,
+                  interact: 0,
+                  scrollOffsetPx: scrollYCached * activeDpr,
+                  opacity: 0.01,
+                  introProgress: 0.02,
+                });
+                ctx.drawArrays(ctx.TRIANGLE_STRIP, 0, 4);
+                ctx.disable(ctx.BLEND);
+                ctx.viewport(0, 0, cw, ch);
+
                 ringReady = true;
-                ringOpacity = stillRef.current ? 1 : 0.05;
-                draw();
+                ringIntroElapsed = stillRef.current ? RING_INTRO_DURATION : 0;
+                ringOpacity = 1;
+                if (stillRef.current) draw();
+              };
+
+              const scheduleFinalizeRing = () => {
+                cancelRingFinalizeIdle = scheduleIdleTask(finalizeRing, 180);
               };
 
               if (parallelExt) {
@@ -815,16 +859,16 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
                       parallelExt.COMPLETION_STATUS_KHR,
                     )
                   ) {
-                    finalizeRing();
+                    scheduleFinalizeRing();
                   } else {
                     ringPollRaf = requestAnimationFrame(pollRing);
                   }
                 };
                 ringPollRaf = requestAnimationFrame(pollRing);
               } else {
-                ringPollRaf = requestAnimationFrame(finalizeRing);
+                scheduleFinalizeRing();
               }
-            }, 650);
+            }, 220);
           }
         };
 
@@ -855,6 +899,7 @@ export const PrismFlow = React.forwardRef<HTMLDivElement, PrismFlowProps>(
         disposed = true;
         cancelPrismIdle?.();
         cancelRingIdle?.();
+        cancelRingFinalizeIdle?.();
         if (pollRaf) cancelAnimationFrame(pollRaf);
         if (ringPollRaf) cancelAnimationFrame(ringPollRaf);
         unsubFrame?.();

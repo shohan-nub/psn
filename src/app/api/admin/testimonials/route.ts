@@ -1,4 +1,3 @@
-import { NextResponse } from "next/server";
 import { and, asc, eq, like, or, sql } from "drizzle-orm";
 import {
   getDb,
@@ -9,7 +8,6 @@ import {
   type TestimonialCategory,
   type TestimonialMarqueeRow,
 } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import { getCmsRuntimeConfig } from "@/server/settings/config";
 import { revalidatePublicTestimonials } from "@/server/cms/revalidate";
 import {
@@ -17,26 +15,35 @@ import {
   fetchEnrichedTestimonialById,
   validateProfileMediaAsset,
 } from "@/server/testimonials/validation";
+import {
+  apiError,
+  apiJson,
+  buildPaginationMeta,
+  escapeLikePattern,
+  handleApiError,
+  parsePaginationParams,
+  readJsonBody,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 export async function GET(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request, { checkOrigin: false });
+  if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
-  const query = url.searchParams.get("q")?.trim() ?? "";
+  const query = url.searchParams.get("q")?.trim().slice(0, 120) ?? "";
   const categoryParam = url.searchParams.get("category")?.trim() ?? "";
   const statusParam = url.searchParams.get("status")?.trim() ?? "";
   const rowParam = url.searchParams.get("row")?.trim() ?? "";
+  const pagination = parsePaginationParams(url, {
+    defaultLimit: 200,
+    maxLimit: 500,
+  });
 
   const conditions = [];
 
   if (query) {
-    const pattern = `%${query}%`;
+    const pattern = `%${escapeLikePattern(query)}%`;
     conditions.push(
       or(
         like(testimonials.reviewerName, pattern),
@@ -75,7 +82,7 @@ export async function GET(request: Request) {
     const db = getDb();
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
-    const [rows, aggRows, config] = await Promise.all([
+    const [rows, filteredCountRows, aggRows, config] = await Promise.all([
       db
         .select({
           id: testimonials.id,
@@ -106,7 +113,13 @@ export async function GET(request: Request) {
         .from(testimonials)
         .leftJoin(mediaAssets, eq(testimonials.profileMediaId, mediaAssets.id))
         .where(whereClause)
-        .orderBy(asc(testimonials.displayOrder), asc(testimonials.id)),
+        .orderBy(asc(testimonials.displayOrder), asc(testimonials.id))
+        .limit(pagination.limit)
+        .offset(pagination.offset),
+      db
+        .select({ total: sql<number>`COUNT(*)` })
+        .from(testimonials)
+        .where(whereClause),
       db
         .select({
           total: sql<number>`COUNT(*)`,
@@ -120,6 +133,8 @@ export async function GET(request: Request) {
     ]);
 
     const agg = aggRows[0];
+    const filteredTotal = Number(filteredCountRows[0]?.total ?? 0);
+
     const items = rows.map((row) => ({
       id: row.id,
       sourceKey: row.sourceKey,
@@ -152,116 +167,119 @@ export async function GET(request: Request) {
           : null,
     }));
 
-    return NextResponse.json(
-      {
-        summary: {
-          total: Number(agg?.total ?? 0),
-          published: Number(agg?.published ?? 0),
-          hidden: Number(agg?.hidden ?? 0),
-          withProfileImage: Number(agg?.withProfileImage ?? 0),
-          placeholders: Number(agg?.placeholders ?? 0),
-        },
-        items,
-        config: {
-          maxUploadMb: config.maxUploadMb,
-        },
+    return apiJson({
+      summary: {
+        total: Number(agg?.total ?? 0),
+        published: Number(agg?.published ?? 0),
+        hidden: Number(agg?.hidden ?? 0),
+        withProfileImage: Number(agg?.withProfileImage ?? 0),
+        placeholders: Number(agg?.placeholders ?? 0),
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+      items,
+      pagination: buildPaginationMeta({
+        page: pagination.page,
+        limit: pagination.limit,
+        total: filteredTotal,
+      }),
+      config: {
+        maxUploadMb: config.maxUploadMb,
+      },
+    });
   } catch (err) {
-    console.error("[api/admin/testimonials] GET error:", err);
-    return NextResponse.json(
-      { error: "Failed to load testimonials." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/testimonials GET",
+      err,
+      "Failed to load testimonials.",
     );
   }
 }
 
 export async function POST(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON request body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const { session } = auth;
+  const bodyRes = await readJsonBody(request, 64 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = createTestimonialSchema.safeParse(body);
+  const parsed = createTestimonialSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
     const firstIssue = parsed.error.issues[0];
-    return NextResponse.json(
-      { error: firstIssue?.message ?? "Invalid testimonial data." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiError(firstIssue?.message ?? "Invalid testimonial data.", 400, {
+      code: "VALIDATION_ERROR",
+    });
   }
 
   try {
     const db = getDb();
     const data = parsed.data;
 
-    const mediaCheck = await validateProfileMediaAsset(db, data.profileMediaId);
-    if (!mediaCheck.ok) {
-      return NextResponse.json(
-        { error: mediaCheck.error },
-        { status: mediaCheck.status, headers: { "Cache-Control": "no-store" } },
+    type CreateOutcome =
+      | { kind: "error"; status: number; message: string }
+      | { kind: "ok"; id: number };
+
+    const outcome = await db.transaction<CreateOutcome>(async (tx) => {
+      const mediaCheck = await validateProfileMediaAsset(
+        tx,
+        data.profileMediaId,
       );
-    }
+      if (!mediaCheck.ok) {
+        return {
+          kind: "error",
+          status: mediaCheck.status,
+          message: mediaCheck.error,
+        };
+      }
 
-    let orderValue = data.displayOrder;
-    if (orderValue === undefined) {
-      const [maxRow] = await db
-        .select({
-          maxOrder: sql<number>`COALESCE(MAX(${testimonials.displayOrder}), 0)`,
-        })
-        .from(testimonials);
-      orderValue = Number(maxRow?.maxOrder ?? 0) + 1;
-    }
+      let orderValue = data.displayOrder;
+      if (orderValue === undefined) {
+        const [maxRow] = await tx
+          .select({
+            maxOrder: sql<number>`COALESCE(MAX(${testimonials.displayOrder}), 0)`,
+          })
+          .from(testimonials);
+        orderValue = Number(maxRow?.maxOrder ?? 0) + 1;
+      }
 
-    // Never allow placeholder entries to be marked verified
-    const safeVerified = data.isPlaceholder ? false : Boolean(data.isVerified);
+      // Never allow placeholder entries to be marked verified
+      const safeVerified = data.isPlaceholder
+        ? false
+        : Boolean(data.isVerified);
 
-    const [inserted] = await db.insert(testimonials).values({
-      reviewerName: data.reviewerName,
-      reviewerRole: data.reviewerRole,
-      companyName: data.companyName,
-      reviewText: data.reviewText,
-      category: data.category,
-      rating: data.rating,
-      profileMediaId: data.profileMediaId ?? null,
-      marqueeRow: data.marqueeRow,
-      displayOrder: orderValue,
-      isActive: data.isActive,
-      isFeatured: data.isFeatured,
-      isPlaceholder: data.isPlaceholder,
-      isVerified: safeVerified,
-      createdBy: session.user.id,
-      updatedBy: session.user.id,
+      const [inserted] = await tx.insert(testimonials).values({
+        reviewerName: data.reviewerName,
+        reviewerRole: data.reviewerRole,
+        companyName: data.companyName,
+        reviewText: data.reviewText,
+        category: data.category,
+        rating: data.rating,
+        profileMediaId: data.profileMediaId ?? null,
+        marqueeRow: data.marqueeRow,
+        displayOrder: orderValue,
+        isActive: data.isActive,
+        isFeatured: data.isFeatured,
+        isPlaceholder: data.isPlaceholder,
+        isVerified: safeVerified,
+        createdBy: session.user.id,
+        updatedBy: session.user.id,
+      });
+
+      return { kind: "ok", id: Number(inserted.insertId) };
     });
 
-    const newId = Number(inserted.insertId);
+    if (outcome.kind === "error") {
+      return apiError(outcome.message, outcome.status);
+    }
+
     await revalidatePublicTestimonials();
+    const created = await fetchEnrichedTestimonialById(db, outcome.id);
 
-    const created = await fetchEnrichedTestimonialById(db, newId);
-
-    return NextResponse.json(
-      { testimonial: created },
-      { status: 201, headers: { "Cache-Control": "no-store" } },
-    );
+    return apiJson({ testimonial: created }, 201);
   } catch (err) {
-    console.error("[api/admin/testimonials] POST error:", err);
-    return NextResponse.json(
-      { error: "Failed to create testimonial." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/testimonials POST",
+      err,
+      "Failed to create testimonial.",
     );
   }
 }

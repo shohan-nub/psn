@@ -9,6 +9,7 @@ import type {
 } from "@/data/portfolio";
 import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import { useNearViewport } from "@/lib/motion";
+import { prefetchModuleOnce } from "@/lib/webgl";
 
 function PortfolioGridPlaceholder() {
   return (
@@ -21,11 +22,11 @@ function PortfolioGridPlaceholder() {
   );
 }
 
+const loadPortfolioShowcaseGrid = () =>
+  import("@/components/sections/PortfolioShowcaseGrid");
+
 const PortfolioShowcaseGrid = dynamic(
-  () =>
-    import("@/components/sections/PortfolioShowcaseGrid").then(
-      (m) => m.PortfolioShowcaseGrid,
-    ),
+  () => loadPortfolioShowcaseGrid().then((m) => m.PortfolioShowcaseGrid),
   { ssr: false, loading: () => <PortfolioGridPlaceholder /> },
 );
 
@@ -39,8 +40,12 @@ interface PortfolioShowcaseProps {
 /**
  * Lightweight zero-GSAP shell for the Selected Work section.
  * Keeps the outer `#F4F5F0` off-white canvas cleanly visible above and below
- * the pinned `#071607` deep forest-green showcase panel and hydrates the
- * showcase grid just before entering the viewport.
+ * the pinned `#071607` deep forest-green showcase panel.
+ *
+ * On desktop/tablet (>= 768px), pre-mounts the lightweight structural pin
+ * stage during a calm post-Hero idle slice (`mediaReady={false}`) so the
+ * GSAP `.pin-spacer` is measured off the scroll path with ZERO early image or
+ * video loading; gallery images/videos hydrate strictly on `nearViewport`.
  */
 export function PortfolioShowcase({
   items,
@@ -48,7 +53,30 @@ export function PortfolioShowcase({
   categoryMedia,
 }: PortfolioShowcaseProps) {
   const sectionRef = React.useRef<HTMLElement>(null);
-  const nearViewport = useNearViewport(sectionRef, "650px 0px");
+  const nearViewport = useNearViewport(sectionRef, "950px 0px");
+  const [idleStructureReady, setIdleStructureReady] = React.useState(false);
+
+  React.useEffect(() => {
+    if (idleStructureReady || nearViewport) return;
+    if (typeof window === "undefined" || window.innerWidth < 768) return;
+    // Prefetch the chunk quietly first so the priority-20 pin setup mounts
+    // immediately at 1150ms (strictly before CinematicVideoSection's priority-30
+    // pin setup), avoiding a post-mount bodyResizeObserver ScrollTrigger refresh.
+    const prefetchTimer = window.setTimeout(() => {
+      prefetchModuleOnce("portfolio-showcase-grid", loadPortfolioShowcaseGrid);
+    }, 450);
+    const mountTimer = window.setTimeout(() => {
+      React.startTransition(() => {
+        setIdleStructureReady(true);
+      });
+    }, 1150);
+    return () => {
+      window.clearTimeout(prefetchTimer);
+      window.clearTimeout(mountTimer);
+    };
+  }, [idleStructureReady, nearViewport]);
+
+  const shouldMountGrid = nearViewport || idleStructureReady;
 
   return (
     <section
@@ -57,11 +85,12 @@ export function PortfolioShowcase({
       aria-labelledby="selected-work-heading"
       className="relative w-full overflow-x-clip bg-[#F4F5F0] pb-24 pt-16 text-[#030903] sm:pb-28 sm:pt-20 lg:pb-32 lg:pt-24"
     >
-      {nearViewport ? (
+      {shouldMountGrid ? (
         <PortfolioShowcaseGrid
           items={items}
           categories={categories}
           categoryMedia={categoryMedia}
+          mediaReady={nearViewport}
         />
       ) : (
         <PortfolioGridPlaceholder />

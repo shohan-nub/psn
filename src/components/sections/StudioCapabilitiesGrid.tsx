@@ -26,6 +26,7 @@ import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import {
   PSN_DURATION,
   PSN_EASE,
+  scheduleIdleTask,
   useHydratedReducedMotion,
 } from "@/lib/motion";
 
@@ -321,13 +322,36 @@ export function StudioCapabilitiesGrid({
 }: {
   telemetryMedia?: ResolvedSlotMedia | null;
 } = {}) {
+  const still = useHydratedReducedMotion();
+  // Progressive 4-slice mount: splits RecapCard (0), TestimonialStack (1),
+  // PixelFeatureCard (2), and AuraCard (3) across separate idle frames inside
+  // exact-height `[contain:layout_style]` Bento cells (CLS = 0.000) so no
+  // card mount invalidates document layout or triggers a ScrollTrigger reflow.
+  const [mountStage, setMountStage] = React.useState(still ? 3 : 0);
+
+  React.useEffect(() => {
+    if (mountStage >= 3) return;
+    return scheduleIdleTask(
+      () => {
+        React.startTransition(() => {
+          setMountStage((prev) => Math.min(3, prev + 1));
+        });
+      },
+      mountStage === 0 ? 45 : 95,
+    );
+  }, [mountStage]);
+
+  const stackReady = mountStage >= 1;
+  const pixelReady = mountStage >= 2;
+  const auraReady = mountStage >= 3;
+
   return (
     <MotionConfig reducedMotion="user">
       <div className="grid grid-cols-1 gap-5 md:grid-cols-12 xl:gap-6">
         {/* 1. RECAP CARD — Compact Editorial Paper-Ash Matte */}
         <BentoCell
           delay={0}
-          className="md:col-span-12 lg:col-span-5 xl:col-span-4"
+          className="md:col-span-12 lg:col-span-5 xl:col-span-4 [contain:layout_style]"
         >
           <RecapCard
             title="Campaign pulse"
@@ -341,136 +365,163 @@ export function StudioCapabilitiesGrid({
         </BentoCell>
 
         {/* 2. TESTIMONIAL STACK — Wide Sage-Ash Interactive Deck Stage */}
-        <BentoCell
-          delay={0.08}
-          className="md:col-span-12 lg:col-span-7 xl:col-span-8"
-        >
-          <div className="relative flex h-full min-h-[430px] flex-col justify-between overflow-hidden rounded-[28px] border border-[#142D0B]/[0.08] bg-[#EAEDE5]/72 p-6 shadow-[0_14px_38px_-30px_rgba(3,9,3,0.14)] sm:rounded-[32px] sm:p-7 lg:min-h-[464px]">
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -right-24 -top-24 size-64 rounded-full"
-              style={{
-                background:
-                  "radial-gradient(circle, rgb(183 255 0 / 0.14) 0%, transparent 70%)",
-              }}
-            />
+        {stackReady ? (
+          <BentoCell
+            delay={0.08}
+            className="md:col-span-12 lg:col-span-7 xl:col-span-8 [contain:layout_style]"
+          >
+            <div className="relative flex h-full min-h-[430px] flex-col justify-between overflow-hidden rounded-[28px] border border-[#142D0B]/[0.08] bg-[#EAEDE5]/72 p-6 shadow-[0_14px_38px_-30px_rgba(3,9,3,0.14)] sm:rounded-[32px] sm:p-7 lg:min-h-[464px]">
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -right-24 -top-24 size-64 rounded-full"
+                style={{
+                  background:
+                    "radial-gradient(circle, rgb(183 255 0 / 0.14) 0%, transparent 70%)",
+                }}
+              />
 
-            <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span
-                  aria-hidden="true"
-                  className="size-1.5 rounded-full bg-[#142D0B]"
-                />
-                <span className="font-sans text-[0.72rem] font-semibold uppercase tracking-[0.16em] text-[#142D0B]/75">
-                  Client Perspectives
+              <div className="relative z-10 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 rounded-full bg-[#142D0B]"
+                  />
+                  <span className="font-sans text-[0.72rem] font-semibold uppercase tracking-[0.16em] text-[#142D0B]/75">
+                    Client Perspectives
+                  </span>
+                </div>
+                <span className="rounded-full border border-[#142D0B]/10 bg-[#FAFBF8]/80 px-3 py-1 font-sans text-[0.72rem] font-medium text-[#030903]/60">
+                  Drag or click deck
                 </span>
               </div>
-              <span className="rounded-full border border-[#142D0B]/10 bg-[#FAFBF8]/80 px-3 py-1 font-sans text-[0.72rem] font-medium text-[#030903]/60">
-                Drag or click deck
-              </span>
-            </div>
 
-            <div className="relative z-10 mt-2 flex flex-1 items-center justify-center">
-              <TestimonialStack
-                testimonials={CLIENT_TESTIMONIALS}
-                width={470}
-                height={280}
-                stars={false}
-                autoplay={7000}
-              />
-            </div>
-          </div>
-        </BentoCell>
-
-        {/* 3. PIXEL FEATURE CARD — Wide Left Telemetry & 3D Device Showcase */}
-        <BentoCell delay={0.04} className="md:col-span-12 lg:col-span-7">
-          <PixelFeatureCard
-            color="#142D0B"
-            accentColor="#B7FF00"
-            cellSize={6}
-            shape="square"
-            speed={0.72}
-            coverage={1.32}
-            density={0.68}
-            floor={true}
-            className="h-[640px] shadow-[0_14px_38px_-30px_rgba(3,9,3,0.16)] md:h-[500px]"
-            phoneClassName="top-[285px] md:left-auto md:right-6 md:top-9 md:ml-0 xl:right-10"
-            aside={
-              <div className="pointer-events-none flex h-full flex-col justify-between p-6 sm:p-7 md:h-[500px] md:max-w-[295px] lg:max-w-[252px] lg:p-6 xl:max-w-[340px] xl:p-8">
-                <div className="rounded-2xl border border-[#030903]/[0.06] bg-[#F4F5F0]/88 p-5 backdrop-blur-sm">
-                  <div className="inline-flex items-center gap-2">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 rounded-full bg-[#B7FF00] ring-2 ring-[#142D0B]/20"
-                    />
-                    <span className="font-sans text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[#142D0B]/80">
-                      Live Creative Telemetry
-                    </span>
-                  </div>
-                  <h3 className="mt-3 font-display text-[1.4rem] font-semibold leading-[1.15] tracking-[-0.03em] text-[#030903] xl:text-[1.6rem]">
-                    Every Frame,{" "}
-                    <span className="font-serif font-medium italic text-[#142D0B]">
-                      Measured.
-                    </span>
-                  </h3>
-                  <p className="mt-2.5 font-sans text-[0.88rem] leading-[1.6] text-[#030903]/70">
-                    Track hook retention, watch depth, and paid attribution
-                    across every cut in real time.
-                  </p>
-                </div>
-
-                <div className="mt-4 hidden gap-2.5 md:flex">
-                  <div className="flex-1 rounded-2xl border border-[#030903]/[0.06] bg-[#FAFBF8]/92 px-3.5 py-3 backdrop-blur-sm">
-                    <p className="font-display text-[1.2rem] font-semibold tabular-nums leading-none text-[#030903]">
-                      68%
-                    </p>
-                    <p className="mt-1.5 text-[0.68rem] font-medium uppercase tracking-[0.12em] text-[#142D0B]/70">
-                      3s Hook Rate
-                    </p>
-                  </div>
-                  <div className="flex-1 rounded-2xl border border-[#030903]/[0.06] bg-[#142D0B]/94 px-3.5 py-3 backdrop-blur-sm">
-                    <p className="font-display text-[1.2rem] font-semibold tabular-nums leading-none text-[#B7FF00]">
-                      4.8x
-                    </p>
-                    <p className="mt-1.5 text-[0.68rem] font-medium uppercase tracking-[0.12em] text-[#F4F5F0]/72">
-                      Avg Paid Lift
-                    </p>
-                  </div>
-                </div>
-              </div>
-            }
-          >
-            {telemetryMedia ? (
-              <div className="relative h-full w-full overflow-hidden bg-[#071607]">
-                <CmsMediaView
-                  media={telemetryMedia}
-                  alt="PSN Studio Capability Visual"
-                  data-cms-slot="what_we_create.capability_card_visuals"
-                  className="size-full object-cover"
+              <div className="relative z-10 mt-2 flex flex-1 items-center justify-center">
+                <TestimonialStack
+                  testimonials={CLIENT_TESTIMONIALS}
+                  width={470}
+                  height={280}
+                  stars={false}
+                  autoplay={7000}
                 />
               </div>
-            ) : (
-              <CampaignMonitorScreen />
-            )}
-          </PixelFeatureCard>
-        </BentoCell>
+            </div>
+          </BentoCell>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="min-h-[430px] rounded-[28px] border border-[#142D0B]/[0.06] bg-[#EAEDE5]/72 sm:rounded-[32px] md:col-span-12 lg:col-span-7 lg:min-h-[464px] xl:col-span-8"
+          />
+        )}
+
+        {/* 3. PIXEL FEATURE CARD — Wide Left Telemetry & 3D Device Showcase */}
+        {pixelReady ? (
+          <BentoCell
+            delay={0.04}
+            className="md:col-span-12 lg:col-span-7 [contain:layout_style]"
+          >
+            <PixelFeatureCard
+              color="#142D0B"
+              accentColor="#B7FF00"
+              cellSize={6}
+              shape="square"
+              speed={0.72}
+              coverage={1.32}
+              density={0.68}
+              floor={true}
+              className="h-[640px] shadow-[0_14px_38px_-30px_rgba(3,9,3,0.16)] md:h-[500px]"
+              phoneClassName="top-[285px] md:left-auto md:right-6 md:top-9 md:ml-0 xl:right-10"
+              aside={
+                <div className="pointer-events-none flex h-full flex-col justify-between p-6 sm:p-7 md:h-[500px] md:max-w-[295px] lg:max-w-[252px] lg:p-6 xl:max-w-[340px] xl:p-8">
+                  <div className="rounded-2xl border border-[#030903]/[0.06] bg-[#F4F5F0]/88 p-5 backdrop-blur-sm">
+                    <div className="inline-flex items-center gap-2">
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 rounded-full bg-[#B7FF00] ring-2 ring-[#142D0B]/20"
+                      />
+                      <span className="font-sans text-[0.68rem] font-semibold uppercase tracking-[0.16em] text-[#142D0B]/80">
+                        Live Creative Telemetry
+                      </span>
+                    </div>
+                    <h3 className="mt-3 font-display text-[1.4rem] font-semibold leading-[1.15] tracking-[-0.03em] text-[#030903] xl:text-[1.6rem]">
+                      Every Frame,{" "}
+                      <span className="font-serif font-medium italic text-[#142D0B]">
+                        Measured.
+                      </span>
+                    </h3>
+                    <p className="mt-2.5 font-sans text-[0.88rem] leading-[1.6] text-[#030903]/70">
+                      Track hook retention, watch depth, and paid attribution
+                      across every cut in real time.
+                    </p>
+                  </div>
+
+                  <div className="mt-4 hidden gap-2.5 md:flex">
+                    <div className="flex-1 rounded-2xl border border-[#030903]/[0.06] bg-[#FAFBF8]/92 px-3.5 py-3 backdrop-blur-sm">
+                      <p className="font-display text-[1.2rem] font-semibold tabular-nums leading-none text-[#030903]">
+                        68%
+                      </p>
+                      <p className="mt-1.5 text-[0.68rem] font-medium uppercase tracking-[0.12em] text-[#142D0B]/70">
+                        3s Hook Rate
+                      </p>
+                    </div>
+                    <div className="flex-1 rounded-2xl border border-[#030903]/[0.06] bg-[#142D0B]/94 px-3.5 py-3 backdrop-blur-sm">
+                      <p className="font-display text-[1.2rem] font-semibold tabular-nums leading-none text-[#B7FF00]">
+                        4.8x
+                      </p>
+                      <p className="mt-1.5 text-[0.68rem] font-medium uppercase tracking-[0.12em] text-[#F4F5F0]/72">
+                        Avg Paid Lift
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              }
+            >
+              {telemetryMedia ? (
+                <div className="relative h-full w-full overflow-hidden bg-[#071607]">
+                  <CmsMediaView
+                    media={telemetryMedia}
+                    alt="PSN Studio Capability Visual"
+                    data-cms-slot="what_we_create.capability_card_visuals"
+                    className="size-full object-cover"
+                  />
+                </div>
+              ) : (
+                <CampaignMonitorScreen />
+              )}
+            </PixelFeatureCard>
+          </BentoCell>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="h-[640px] rounded-[28px] border border-[#030903]/[0.06] bg-[#EAEDE5]/85 sm:rounded-[32px] md:col-span-12 md:h-[500px] lg:col-span-7"
+          />
+        )}
 
         {/* 4. AURA CARD — Right Luminous Botanical Visual Feature Card */}
-        <BentoCell delay={0.1} className="md:col-span-12 lg:col-span-5">
-          <AuraCard
-            title="Studio ops, one keystroke away"
-            description="Trigger campaign cuts, sync paid media channels, and dispatch shoot crews from a single command workflow."
-            scenes={AURA_SCENES}
-            keys={["⌘", "K"]}
-            colors={["#142D0B", "#24500B", "#7CB814", "#D5FF69"]}
-            accent="#B7FF00"
-            grain={0.9}
-            noise={0.48}
-            speed={0.42}
-            ripple={0.36}
-            className="h-[500px] shadow-[0_14px_38px_-30px_rgba(3,9,3,0.16)]"
+        {auraReady ? (
+          <BentoCell
+            delay={0.1}
+            className="md:col-span-12 lg:col-span-5 [contain:layout_style]"
+          >
+            <AuraCard
+              title="Studio ops, one keystroke away"
+              description="Trigger campaign cuts, sync paid media channels, and dispatch shoot crews from a single command workflow."
+              scenes={AURA_SCENES}
+              keys={["⌘", "K"]}
+              colors={["#142D0B", "#24500B", "#7CB814", "#D5FF69"]}
+              accent="#B7FF00"
+              grain={0.9}
+              noise={0.48}
+              speed={0.42}
+              ripple={0.36}
+              className="h-[500px] shadow-[0_14px_38px_-30px_rgba(3,9,3,0.16)]"
+            />
+          </BentoCell>
+        ) : (
+          <div
+            aria-hidden="true"
+            className="h-[500px] rounded-[28px] border border-[#030903]/[0.06] bg-[#FAFBF8] sm:rounded-[32px] md:col-span-12 lg:col-span-5"
           />
-        </BentoCell>
+        )}
       </div>
     </MotionConfig>
   );

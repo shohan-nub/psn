@@ -44,9 +44,8 @@ export interface MediaLibraryItem {
   originalDurationSec: number | null;
   processedDurationSec: number | null;
   videoCodec: string | null;
-  originalRelPath: string;
-  processedRelPath: string | null;
-  posterRelPath: string | null;
+  hasProcessed: boolean;
+  hasPoster: boolean;
   errorMessage: string | null;
   createdAt: string;
   updatedAt: string;
@@ -216,7 +215,7 @@ export function MediaLibraryClient({
       const payload = (await res.json()) as AssetDetailPayload;
       setDetailData(payload);
       setPreviewVariant(
-        payload.asset.processedRelPath ? "processed" : "original",
+        payload.asset.hasProcessed ? "processed" : "original",
       );
     } finally {
       setDetailLoading(false);
@@ -282,7 +281,7 @@ export function MediaLibraryClient({
       if (cancelled) return;
       setDetailData(payload);
       setPreviewVariant(
-        payload.asset.processedRelPath ? "processed" : "original",
+        payload.asset.hasProcessed ? "processed" : "original",
       );
       setCacheBust((v) => v + 1);
       setDetailLoading(false);
@@ -715,7 +714,7 @@ export function MediaLibraryClient({
             const thumbUrl =
               item.kind === "image"
                 ? `/api/admin/media/${item.id}/file?variant=original&v=${cacheBust}`
-                : item.posterRelPath
+                : item.hasPoster
                   ? `/api/admin/media/${item.id}/file?variant=poster&v=${cacheBust}`
                   : null;
 
@@ -973,12 +972,12 @@ export function MediaLibraryClient({
                           key={`${detailData.asset.id}-${previewVariant}-${cacheBust}`}
                           src={`/api/admin/media/${detailData.asset.id}/file?variant=${
                             previewVariant === "processed" &&
-                            detailData.asset.processedRelPath
+                            detailData.asset.hasProcessed
                               ? "processed"
                               : "original"
                           }&v=${cacheBust}`}
                           poster={
-                            detailData.asset.posterRelPath
+                            detailData.asset.hasPoster
                               ? `/api/admin/media/${detailData.asset.id}/file?variant=poster&v=${cacheBust}`
                               : undefined
                           }
@@ -996,12 +995,12 @@ export function MediaLibraryClient({
                         <div className="inline-flex rounded-full border border-[#182331]/10 bg-white p-0.5">
                           <button
                             type="button"
-                            disabled={!detailData.asset.processedRelPath}
+                            disabled={!detailData.asset.hasProcessed}
                             onClick={() => setPreviewVariant("processed")}
                             className={cn(
                               "rounded-full px-3 py-1 text-xs font-medium transition-colors disabled:opacity-40",
                               previewVariant === "processed" &&
-                                detailData.asset.processedRelPath
+                                detailData.asset.hasProcessed
                                 ? "bg-[#071607] font-semibold text-[#B7FF00]"
                                 : "text-[#5A6A7C] hover:text-[#182331]",
                             )}
@@ -1018,7 +1017,7 @@ export function MediaLibraryClient({
                             className={cn(
                               "rounded-full px-3 py-1 text-xs font-medium transition-colors",
                               previewVariant === "original" ||
-                                !detailData.asset.processedRelPath
+                                !detailData.asset.hasProcessed
                                 ? "bg-[#071607] font-semibold text-[#B7FF00]"
                                 : "text-[#5A6A7C] hover:text-[#182331]",
                             )}

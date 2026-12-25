@@ -1,26 +1,18 @@
-import { NextResponse } from "next/server";
-import { requireAdminApi } from "@/server/auth/session";
+import { apiJson, requireAuthorizedAdmin } from "@/server/http/api";
 
-export async function GET() {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+export async function GET(request: Request) {
+  const auth = await requireAuthorizedAdmin(request, { checkOrigin: false });
+  if (!auth.ok) return auth.response;
 
-  return NextResponse.json(
-    {
-      user: {
-        id: session.user.id,
-        email: session.user.email,
-        name: session.user.name,
-        role: session.user.role,
-        lastLoginAt: session.user.lastLoginAt,
-      },
-      expiresAt: session.expiresAt,
+  const { session } = auth;
+  return apiJson({
+    user: {
+      id: session.user.id,
+      email: session.user.email,
+      name: session.user.name,
+      role: session.user.role,
+      lastLoginAt: session.user.lastLoginAt,
     },
-    { headers: { "Cache-Control": "no-store" } },
-  );
+    expiresAt: session.expiresAt,
+  });
 }

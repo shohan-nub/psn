@@ -1,20 +1,18 @@
-import { NextResponse } from "next/server";
 import { asc, eq, inArray } from "drizzle-orm";
 import { getDb, mediaAssets, mediaSlots } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import { getCmsRuntimeConfig } from "@/server/settings/config";
+import {
+  apiJson,
+  handleApiError,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 export async function GET(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request, { checkOrigin: false });
+  if (!auth.ok) return auth.response;
 
   const url = new URL(request.url);
-  const sectionFilter = url.searchParams.get("section")?.trim() ?? "";
+  const sectionFilter = url.searchParams.get("section")?.trim().slice(0, 64) ?? "";
 
   try {
     const db = getDb();
@@ -77,6 +75,24 @@ export async function GET(request: Request) {
       }
     }
 
+    type SafeAssignedAsset = {
+      id: number;
+      publicId: string;
+      kind: "image" | "video";
+      status: "uploaded" | "processing" | "ready" | "failed";
+      originalFilename: string;
+      mimeType: string;
+      extension: string;
+      byteSize: number;
+      processedByteSize: number | null;
+      width: number | null;
+      height: number | null;
+      originalDurationSec: number | null;
+      processedDurationSec: number | null;
+      hasProcessed: boolean;
+      hasPoster: boolean;
+    };
+
     const sectionMap = new Map<
       string,
       {
@@ -88,7 +104,7 @@ export async function GET(request: Request) {
         slots: Array<
           typeof mediaSlots.$inferSelect & {
             acceptedMediaTypes: ("image" | "video")[];
-            asset: (typeof rows)[number]["asset"] | null;
+            asset: SafeAssignedAsset | null;
             defaultAsset: {
               id: number;
               originalFilename: string;
@@ -114,10 +130,31 @@ export async function GET(request: Request) {
         };
         sectionMap.set(s.sectionKey, group);
       }
-      const asset = row.asset && row.asset.id != null ? row.asset : null;
+
+      let asset: SafeAssignedAsset | null = null;
+      if (row.asset && row.asset.id != null) {
+        asset = {
+          id: row.asset.id,
+          publicId: row.asset.publicId,
+          kind: row.asset.kind,
+          status: row.asset.status,
+          originalFilename: row.asset.originalFilename,
+          mimeType: row.asset.mimeType,
+          extension: row.asset.extension,
+          byteSize: row.asset.byteSize,
+          processedByteSize: row.asset.processedByteSize,
+          width: row.asset.width,
+          height: row.asset.height,
+          originalDurationSec: row.asset.originalDurationSec,
+          processedDurationSec: row.asset.processedDurationSec,
+          hasProcessed: Boolean(row.asset.processedRelPath),
+          hasPoster: Boolean(row.asset.posterRelPath),
+        };
+      }
+
       const defaultAsset =
         s.defaultAssetId != null
-          ? defaultAssetMap.get(s.defaultAssetId) ?? null
+          ? (defaultAssetMap.get(s.defaultAssetId) ?? null)
           : null;
       const isDefault = (s.assetId ?? null) === (s.defaultAssetId ?? null);
 
@@ -142,27 +179,24 @@ export async function GET(request: Request) {
       0,
     );
 
-    return NextResponse.json(
-      {
-        sections,
-        summary: {
-          totalSections: sections.length,
-          totalSlots,
-          assignedSlots,
-          emptySlots: Math.max(0, totalSlots - assignedSlots),
-        },
-        config: {
-          maxUploadMb: config.maxUploadMb,
-          maxVideoClipSeconds: config.maxVideoClipSeconds,
-        },
+    return apiJson({
+      sections,
+      summary: {
+        totalSections: sections.length,
+        totalSlots,
+        assignedSlots,
+        emptySlots: Math.max(0, totalSlots - assignedSlots),
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+      config: {
+        maxUploadMb: config.maxUploadMb,
+        maxVideoClipSeconds: config.maxVideoClipSeconds,
+      },
+    });
   } catch (err) {
-    console.error("[api/admin/sections] GET error:", err);
-    return NextResponse.json(
-      { error: "Failed to load website media sections." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/sections",
+      err,
+      "Failed to load website media sections.",
     );
   }
 }

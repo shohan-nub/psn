@@ -14,7 +14,7 @@ import {
   User,
 } from "lucide-react";
 import type { DatabaseHealth } from "@/db/client";
-import type { FfmpegDiagnostics } from "@/server/media/ffmpeg";
+import type { SafeFfmpegDiagnostics } from "@/server/media/ffmpeg";
 import { formatAdminDateTime } from "@/lib/admin-format";
 import { cn } from "@/lib/cn";
 
@@ -38,7 +38,7 @@ export interface SettingsInitialData {
     subdirectories: readonly string[];
   };
   database: DatabaseHealth;
-  ffmpeg: FfmpegDiagnostics;
+  ffmpeg: SafeFfmpegDiagnostics;
 }
 
 export function SettingsClient({ initial }: { initial: SettingsInitialData }) {
@@ -566,13 +566,17 @@ export function SettingsClient({ initial }: { initial: SettingsInitialData }) {
                   <p className="psn-wrap-anywhere text-[#647486]">
                     FFmpeg ({initial.ffmpeg.ffmpeg.source}):{" "}
                     <span className="font-mono text-[#182331]">
-                      {initial.ffmpeg.ffmpeg.path ?? "Not found"}
+                      {initial.ffmpeg.ffmpeg.available
+                        ? (initial.ffmpeg.ffmpeg.version ?? "Available")
+                        : "Not found"}
                     </span>
                   </p>
                   <p className="psn-wrap-anywhere text-[#647486]">
                     FFprobe ({initial.ffmpeg.ffprobe.source}):{" "}
                     <span className="font-mono text-[#182331]">
-                      {initial.ffmpeg.ffprobe.path ?? "Not found"}
+                      {initial.ffmpeg.ffprobe.available
+                        ? (initial.ffmpeg.ffprobe.version ?? "Available")
+                        : "Not found"}
                     </span>
                   </p>
                 </div>

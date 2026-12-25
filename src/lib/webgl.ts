@@ -48,6 +48,7 @@ const settleListeners = new Set<SettleListener>();
 let scrollAttached = false;
 let lastScrollY = 0;
 let lastScrollT = 0;
+let lastScrollEventT = 0;
 let scrollingActive = false;
 let fastScrollingActive = false;
 let scrollSettleTimer = 0;
@@ -75,6 +76,7 @@ function onWindowScroll() {
   const dt = Math.max(8, now - lastScrollT);
   lastScrollY = y;
   lastScrollT = now;
+  lastScrollEventT = now;
 
   scrollingActive = true;
   if (scrollSettleTimer) window.clearTimeout(scrollSettleTimer);
@@ -82,7 +84,7 @@ function onWindowScroll() {
     scrollSettleTimer = 0;
     scrollingActive = false;
     flushSettled();
-  }, 145);
+  }, 280);
 
   const velocityPxPerMs = dy / dt;
   if (velocityPxPerMs > 1.55 || dy > 115) {
@@ -127,6 +129,7 @@ function maybeDetachScrollListener() {
   }
   scrollingActive = false;
   fastScrollingActive = false;
+  lastScrollEventT = 0;
 }
 
 export function isScrolling(): boolean {
@@ -182,6 +185,8 @@ interface WebGLInitJob {
   requireVisible: boolean;
   maxWaitWhileVisibleMs: number;
   enqueuedAt: number;
+  /** Timestamp when `isVisible()` continuously became true (0 while offscreen). */
+  visibleSince: number;
   cancelled: boolean;
   isVisible: () => boolean;
   onInit: () => void;
@@ -189,23 +194,32 @@ interface WebGLInitJob {
 
 const initQueue: WebGLInitJob[] = [];
 let queueBusy = false;
+let activeWaitingJob: WebGLInitJob | null = null;
 let activeCancelIdle: (() => void) | null = null;
 let activeCancelSettle: (() => void) | null = null;
 let activeGapTimer = 0;
 let activeFallbackTimer = 0;
 
-function clearQueueTimers() {
+function clearWaitTimers() {
+  activeWaitingJob = null;
   activeCancelIdle?.();
   activeCancelIdle = null;
   activeCancelSettle?.();
   activeCancelSettle = null;
-  if (activeGapTimer) {
-    window.clearTimeout(activeGapTimer);
-    activeGapTimer = 0;
-  }
   if (activeFallbackTimer) {
     window.clearTimeout(activeFallbackTimer);
     activeFallbackTimer = 0;
+  }
+}
+
+function syncJobVisibility(now: number) {
+  for (let i = 0; i < initQueue.length; i++) {
+    const j = initQueue[i]!;
+    if (j.isVisible()) {
+      if (j.visibleSince === 0) j.visibleSince = now;
+    } else {
+      j.visibleSince = 0;
+    }
   }
 }
 
@@ -220,50 +234,58 @@ function processQueue() {
   pruneCancelled();
   if (initQueue.length === 0) return;
 
+  const now = performance.now();
+
+  // Track continuous actual visibility per job so `maxWaitWhileVisibleMs` never
+  // expires prematurely just because the component mounted seconds earlier while offscreen.
+  syncJobVisibility(now);
+
   // Prefer eligible visible jobs first, then priority, then FIFO order.
   initQueue.sort((a, b) => {
-    const av = a.isVisible() ? 0 : 1;
-    const bv = b.isVisible() ? 0 : 1;
+    const av = a.visibleSince > 0 ? 0 : 1;
+    const bv = b.visibleSince > 0 ? 0 : 1;
     if (av !== bv) return av - bv;
     if (a.priority !== b.priority) return a.priority - b.priority;
     return a.enqueuedAt - b.enqueuedAt;
   });
 
-  const job = initQueue.find((j) => !j.requireVisible || j.isVisible());
+  const job = initQueue.find((j) => !j.requireVisible || j.visibleSince > 0);
   if (!job) return;
-
-  const now = performance.now();
 
   // Never initialize during rapid scrolling.
   if (fastScrollingActive) {
     queueBusy = true;
+    activeWaitingJob = job;
     activeCancelSettle = waitForScrollSettle(() => {
       queueBusy = false;
+      activeWaitingJob = null;
       activeCancelSettle = null;
       processQueue();
     });
     return;
   }
 
-  // Defer while the user is actively scrolling unless the element has been
-  // continuously visible past the bounded max-wait deadline during slow scroll.
+  // Defer while the user is actively scrolling unless the element has remained
+  // continuously visible on screen past the bounded max-wait deadline.
   if (job.deferWhileScrolling && scrollingActive) {
-    const elapsed = now - job.enqueuedAt;
+    const elapsed = job.visibleSince > 0 ? now - job.visibleSince : 0;
     const timedOut =
       job.maxWaitWhileVisibleMs > 0 && elapsed >= job.maxWaitWhileVisibleMs;
 
     if (!timedOut) {
       queueBusy = true;
+      activeWaitingJob = job;
       activeCancelSettle = waitForScrollSettle(() => {
-        clearQueueTimers();
+        clearWaitTimers();
         queueBusy = false;
         processQueue();
       });
 
       if (job.maxWaitWhileVisibleMs > 0) {
-        const waitMs = Math.max(160, job.maxWaitWhileVisibleMs - elapsed);
+        const waitMs = Math.max(220, job.maxWaitWhileVisibleMs - elapsed);
         activeFallbackTimer = window.setTimeout(() => {
           activeFallbackTimer = 0;
+          activeWaitingJob = null;
           activeCancelSettle?.();
           activeCancelSettle = null;
           queueBusy = false;
@@ -275,10 +297,13 @@ function processQueue() {
   }
 
   // Claim the next idle period and run exactly ONE WebGL context creation,
-  // then yield a brief breathing gap before allowing any next queued context.
+  // then yield a generous serialization gap so two GPU contexts and their
+  // background shader compiles never contend on the ANGLE/D3D11 command queue.
   queueBusy = true;
+  activeWaitingJob = job;
   activeCancelIdle = scheduleIdleTask(() => {
     activeCancelIdle = null;
+    activeWaitingJob = null;
     if (job.cancelled) {
       queueBusy = false;
       processQueue();
@@ -286,8 +311,21 @@ function processQueue() {
     }
 
     // Re-check right before calling getContext("webgl") in case the user
-    // started a rapid flick or scrolled completely away while waiting.
-    if (fastScrollingActive || (job.requireVisible && !job.isVisible())) {
+    // started scrolling or moved away while waiting for the idle slice.
+    const nowIdle = performance.now();
+    const recentlyScrolled =
+      lastScrollEventT > 0 && nowIdle - lastScrollEventT < 260;
+    if (
+      fastScrollingActive ||
+      (job.requireVisible && !job.isVisible()) ||
+      (job.deferWhileScrolling &&
+        (scrollingActive || recentlyScrolled) &&
+        !(
+          job.maxWaitWhileVisibleMs > 0 &&
+          job.visibleSince > 0 &&
+          nowIdle - job.visibleSince >= job.maxWaitWhileVisibleMs
+        ))
+    ) {
       queueBusy = false;
       processQueue();
       return;
@@ -299,19 +337,33 @@ function processQueue() {
     try {
       job.onInit();
     } finally {
-      // Yield >= 90ms before initializing any subsequent WebGL context so two
-      // contexts never stack into a single frame spike or ANGLE queue stall.
+      // Yield >= 320ms before allowing any subsequent WebGL context creation.
       activeGapTimer = window.setTimeout(() => {
         activeGapTimer = 0;
         queueBusy = false;
         processQueue();
-      }, 90);
+      }, 320);
     }
   }, 260);
 }
 
-/** Notify the WebGL init queue when a queued section enters visibility. */
+/** Notify the WebGL init queue when a queued section enters or leaves visibility. */
 export function nudgeWebGLQueue(): void {
+  if (typeof window === "undefined") return;
+  syncJobVisibility(performance.now());
+  // If we were waiting for an offscreen job (the user scrolled past it while
+  // waiting for scroll settle or an idle slice), release the wait immediately
+  // so a newly visible section can claim the queue.
+  if (
+    queueBusy &&
+    activeWaitingJob &&
+    activeWaitingJob.requireVisible &&
+    !activeWaitingJob.isVisible() &&
+    activeGapTimer === 0
+  ) {
+    clearWaitTimers();
+    queueBusy = false;
+  }
   processQueue();
 }
 
@@ -344,14 +396,17 @@ export function scheduleWebGLInit(
   if (typeof window === "undefined") return () => {};
   ensureScrollListener();
 
+  const now = performance.now();
+  const isVisibleFn = options.isVisible ?? (() => true);
   const job: WebGLInitJob = {
     priority: options.priority ?? 10,
     deferWhileScrolling: options.deferWhileScrolling ?? true,
     requireVisible: options.requireVisible ?? true,
     maxWaitWhileVisibleMs: options.maxWaitWhileVisibleMs ?? 1600,
-    enqueuedAt: performance.now(),
+    enqueuedAt: now,
+    visibleSince: isVisibleFn() ? now : 0,
     cancelled: false,
-    isVisible: options.isVisible ?? (() => true),
+    isVisible: isVisibleFn,
     onInit: options.onInit,
   };
 
@@ -362,9 +417,10 @@ export function scheduleWebGLInit(
     job.cancelled = true;
     const idx = initQueue.indexOf(job);
     if (idx !== -1) initQueue.splice(idx, 1);
-    if (initQueue.length === 0 && queueBusy) {
-      clearQueueTimers();
+    if (activeWaitingJob === job && activeGapTimer === 0) {
+      clearWaitTimers();
       queueBusy = false;
+      processQueue();
     }
     maybeDetachScrollListener();
   };

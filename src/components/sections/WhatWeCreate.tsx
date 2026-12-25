@@ -9,8 +9,8 @@ import type { ResolvedSlotMedia } from "@/lib/cms-media";
 import {
   PRISM_COVER_EVENT,
   PSN_GSAP_EASE,
-  PSN_SCRUB,
   scheduleIdleTask,
+  SPATIAL_PAUSE_EVENT,
   useHydratedReducedMotion,
   useNearViewport,
 } from "@/lib/motion";
@@ -23,18 +23,17 @@ const SpatialGallery = dynamic(
   { ssr: false },
 );
 
-// Pure GPU transform-based resting geometry matching the exact 33.5% × 76svh
-// centered gallery card (32px circular corners) without expensive per-frame
-// rounded `clip-path` mask regeneration.
+// Pure GPU `clip-path: inset(...)` resting geometry matching the exact
+// 33.5% × 76svh centered gallery card with crisp circular 32px corners —
+// zero per-frame `border-radius` repaint and zero anisotropic counter-scale distortion.
 const REST_SCALE_X = 0.335;
 const REST_SCALE_Y = 0.76;
-const REST_INSET_X = (1 - REST_SCALE_X) / 2; // 0.3325
-const REST_INSET_Y = (1 - REST_SCALE_Y) / 2; // 0.12
-const REST_INNER_ZOOM = 0.91;
+const REST_INSET_X = (1 - REST_SCALE_X) / 2; // 0.3325 (33.25% each side)
+const REST_INSET_Y = (1 - REST_SCALE_Y) / 2; // 0.12   (12% top/bottom)
+const REST_INNER_ZOOM = 0.92;
 const REST_RADIUS = 32;
-const REST_WINDOW_TRANSFORM = `scale3d(${REST_SCALE_X}, ${REST_SCALE_Y}, 1)`;
-const REST_COUNTER_TRANSFORM = `scale3d(${(REST_INNER_ZOOM / REST_SCALE_X).toFixed(4)}, ${(REST_INNER_ZOOM / REST_SCALE_Y).toFixed(4)}, 1)`;
-const REST_WINDOW_RADIUS = `${(REST_RADIUS / REST_SCALE_X).toFixed(1)}px / ${(REST_RADIUS / REST_SCALE_Y).toFixed(1)}px`;
+const REST_CLIP_PATH = `inset(${(REST_INSET_Y * 100).toFixed(2)}% ${(REST_INSET_X * 100).toFixed(2)}% round ${REST_RADIUS}px)`;
+const REST_INNER_TRANSFORM = `scale3d(${REST_INNER_ZOOM}, ${REST_INNER_ZOOM}, 1)`;
 
 /**
  * Pure text-only frosted matte glass side card (stationary — never animated away).
@@ -300,7 +299,6 @@ export function WhatWeCreate({
   // gallery card element (below the fold at scrollY = 0 on desktop & mobile)
   // so zero offscreen textures or SpatialGallery JS load on initial page paint.
   const [isDesktop, setIsDesktop] = React.useState<boolean | null>(null);
-  const [galleryPaused, setGalleryPaused] = React.useState(false);
   const [scrollInteracted, setScrollInteracted] = React.useState(false);
   const still = useHydratedReducedMotion();
   const nearDesktopGallery = useNearViewport(desktopGalleryTriggerRef, "40px 0px");
@@ -319,6 +317,9 @@ export function WhatWeCreate({
       mq.removeEventListener("change", sync);
       window.dispatchEvent(
         new CustomEvent(PRISM_COVER_EVENT, { detail: { covered: false } }),
+      );
+      window.dispatchEvent(
+        new CustomEvent(SPATIAL_PAUSE_EVENT, { detail: { paused: false } }),
       );
     };
   }, []);
@@ -365,7 +366,15 @@ export function WhatWeCreate({
     };
 
     // Pointer/touch intent warms modules on an idle slice (never colliding with
-    // the Hero LiquidGlassRing first pointer sweep); explicit scroll activates immediately.
+    // the Hero LiquidGlassRing first pointer sweep); explicit scroll activates
+    // immediately; and a calm post-Hero background idle timer pre-initializes
+    // the WhatWeCreate pin-spacer after Hero boot so the very first scroll frame
+    // never pays a 65ms mid-scroll pin-spacer DOM insertion & layout penalty.
+    const postHeroTimer = window.setTimeout(() => {
+      prefetchModuleOnce("gsap-sync", () => import("@/lib/gsap-sync"));
+      activateIdle();
+    }, 1050);
+
     window.addEventListener("pointermove", activateIdle, { passive: true, once: true });
     window.addEventListener("touchstart", activateIdle, { passive: true, once: true });
     window.addEventListener("scroll", activateNow, { passive: true, once: true });
@@ -373,6 +382,7 @@ export function WhatWeCreate({
     window.addEventListener("touchmove", activateNow, { passive: true, once: true });
     window.addEventListener("keydown", onKey, { passive: true });
     return () => {
+      window.clearTimeout(postHeroTimer);
       if (rafId) window.cancelAnimationFrame(rafId);
       cancelIdleWarm?.();
       window.removeEventListener("pointermove", activateIdle);
@@ -390,333 +400,365 @@ export function WhatWeCreate({
   React.useEffect(() => {
     if (!scrollReady || isDesktop !== true) return;
     let cancelled = false;
+    let cancelPinSetup: (() => void) | null = null;
     let mm: { revert: () => void } | null = null;
 
-    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
-      if (cancelled) return;
-      const { gsap } = ensureGsapScrollTrigger();
-      mm = gsap.matchMedia();
+    void import("@/lib/gsap-sync").then(
+      ({ ensureGsapScrollTrigger, scheduleIdlePinSetup }) => {
+        if (cancelled) return;
+        const { gsap } = ensureGsapScrollTrigger();
 
-        // Desktop (>= 1024px) + motion enabled:
-        // Single coordinated timeline (totalDuration = 2.10 across "+=210%" scroll,
-        // so 1.0 timeline unit === 100svh of scroll — exact 1:1 sync with the rising cards!):
-        // 1. (0.00 -> 0.84) Edge-to-edge fullscreen Spatial Gallery expansion over
-        //    stationary side cards while dark PrismFlow dissolves into #F4F5F0.
-        // 2. (0.84 -> 1.18) Spatial Gallery fades COMPLETELY out (opacity -> 0) behind
-        //    solid #F4F5F0 veil — zero ghosted images remain (and WebGL loop pauses).
-        // 3. (0.94 -> 1.38) "Creative Craft, Engineered to Perform." emerges centered
-        //    and scales smoothly up (0.48 -> 1.0) on GPU transform/opacity only.
-        // 4. (1.38 -> 1.98) Headline glides smoothly upward to its editorial crown
-        //    directly above the 4 Motion Brew cards, holding stably to unpin at 2.10!
-        (mm as ReturnType<typeof gsap.matchMedia>).add(
-          "(min-width: 1024px) and (prefers-reduced-motion: no-preference)",
-          () => {
-            const stage = desktopStageRef.current;
-            if (!stage) return;
+        // Separate GSAP script evaluation from pin-spacer DOM construction via
+        // the serialized idle pin queue so Hero VSync cadence stays smooth.
+        cancelPinSetup = scheduleIdlePinSetup(() => {
+          cancelPinSetup = null;
+          if (cancelled) return;
+          mm = gsap.matchMedia();
 
-            const q = gsap.utils.selector(stage);
-            const centerWindow = q("[data-center-window]")[0];
-            const galleryCounter = q("[data-gallery-counter]")[0];
-            const galleryScale = q("[data-gallery-scale]")[0];
-            const centerShadow = q("[data-center-shadow]")[0];
-            const badgeTl = q("[data-badge-tl]")[0];
-            const accentTr = q("[data-accent-tr]")[0];
-            const ashTransition = q("[data-ash-transition]")[0];
-            const titleVeil = q("[data-title-veil]")[0];
-            const titleWrap = q("[data-cinematic-title]")[0];
-            const bridgeRuleTop = q("[data-bridge-rule-top]")[0];
-            const bridgeRuleBottom = q("[data-bridge-rule-bottom]")[0];
-            const bridgeLine1 = q("[data-bridge-line='1']")[0];
-            const bridgeLine2 = q("[data-bridge-line='2']")[0];
-            const performAccent = q("[data-perform-accent]")[0];
-            if (!centerWindow || !galleryCounter || !galleryScale) return;
+          // Desktop (>= 1024px) + motion enabled:
+          // Continuous two-stage scroll choreography with zero velocity shock:
+          //  A. Pre-pin approach (`top 92% -> top top`): gentle GPU glide settles
+          //     the card composition as it rises below Hero before pinning.
+          //  B. Pinned expansion (`top top`, `+=164%`, `scrub: 0.52`):
+          //     1. (0.00 -> 0.66) S-curve eased `clip-path: inset(...)` + uniform
+          //        `scale3d` expansion to edge-to-edge fullscreen (zero border-radius
+          //        repaint, pixel-locked corner badges, unified ash backdrop dissolve).
+          //     2. (0.66 -> 0.88) Clean Spatial Gallery handoff behind #F4F5F0 veil
+          //        (ref-based WebGL pause event — zero React re-renders mid-scroll).
+          //     3. (0.70 -> 1.12) Masked editorial title reveal.
+          //     4. (1.12 -> 1.56) Smooth upward glide into crown above Capabilities.
+          (mm as ReturnType<typeof gsap.matchMedia>).add(
+            "(min-width: 1024px) and (prefers-reduced-motion: no-preference)",
+            () => {
+              const stage = desktopStageRef.current;
+              if (!stage) return;
 
-            // Pure GPU transform-based counter-scaled expansion:
-            // Outer window scales smoothly (0.335, 0.76) -> (1, 1) while inner
-            // counter-wrapper applies exact inverse scale * zoom (0.91 -> 1.0)
-            // so SpatialGallery stays 100% undistorted with zero clip-path
-            // mask re-rasterization on Chromium Viz.
-            const expandState = { p: 0 };
-            let lastAppliedP = -1;
-            let stageW = stage.clientWidth;
-            let stageH = stage.clientHeight;
-            let lastPrismCovered = false;
-            let lastGalleryPaused = false;
+              const q = gsap.utils.selector(stage);
+              const centerCard = q("[data-center-card]")[0];
+              const sideCardsLayer = q("[data-side-cards-layer]")[0];
+              const centerWindow = q("[data-center-window]")[0];
+              const galleryCounter = q("[data-gallery-counter]")[0];
+              const galleryScale = q("[data-gallery-scale]")[0];
+              const centerShadow = q("[data-center-shadow]")[0];
+              const badgeTl = q("[data-badge-tl]")[0];
+              const accentTr = q("[data-accent-tr]")[0];
+              const ashTransition = q("[data-ash-transition]")[0];
+              const titleVeil = q("[data-title-veil]")[0];
+              const titleWrap = q("[data-cinematic-title]")[0];
+              const bridgeRuleTop = q("[data-bridge-rule-top]")[0];
+              const bridgeRuleBottom = q("[data-bridge-rule-bottom]")[0];
+              const bridgeLine1 = q("[data-bridge-line='1']")[0];
+              const bridgeLine2 = q("[data-bridge-line='2']")[0];
+              const performAccent = q("[data-perform-accent]")[0];
+              if (!centerWindow || !galleryCounter || !galleryScale) return;
 
-            const applyExpansion = () => {
-              const p = expandState.p;
-              if (Math.abs(p - lastAppliedP) < 0.0004) return;
-              lastAppliedP = p;
-
-              const sx = REST_SCALE_X + (1 - REST_SCALE_X) * p;
-              const sy = REST_SCALE_Y + (1 - REST_SCALE_Y) * p;
-              const zoom = REST_INNER_ZOOM + (1 - REST_INNER_ZOOM) * p;
-              const invX = zoom / sx;
-              const invY = zoom / sy;
-
-              centerWindow.style.transform = `scale3d(${sx.toFixed(4)}, ${sy.toFixed(4)}, 1)`;
-              galleryCounter.style.transform = `scale3d(${invX.toFixed(4)}, ${invY.toFixed(4)}, 1)`;
-
-              if (p >= 0.992) {
-                centerWindow.style.borderRadius = "0px";
-              } else {
-                const r = REST_RADIUS * (1 - p);
-                centerWindow.style.borderRadius = `${(r / sx).toFixed(1)}px / ${(r / sy).toFixed(1)}px`;
+              // Pre-pin approach glide: removes the abrupt static -> pinned shock
+              // as the user scrolls down from Hero into #services.
+              const approachTargets = [centerCard, centerShadow].filter(
+                (el): el is HTMLElement => Boolean(el),
+              );
+              if (approachTargets.length > 0) {
+                gsap.fromTo(
+                  approachTargets,
+                  { y: 26, scale: 0.965, force3D: true },
+                  {
+                    y: 0,
+                    scale: 1,
+                    ease: "none",
+                    force3D: true,
+                    scrollTrigger: {
+                      trigger: stage,
+                      start: "top 92%",
+                      end: "top top",
+                      scrub: 0.32,
+                      invalidateOnRefresh: true,
+                    },
+                  },
+                );
               }
-            };
-            applyExpansion();
+              if (sideCardsLayer) {
+                gsap.fromTo(
+                  sideCardsLayer,
+                  { y: 16, force3D: true },
+                  {
+                    y: 0,
+                    ease: "none",
+                    force3D: true,
+                    scrollTrigger: {
+                      trigger: stage,
+                      start: "top 92%",
+                      end: "top top",
+                      scrub: 0.32,
+                      invalidateOnRefresh: true,
+                    },
+                  },
+                );
+              }
 
-            gsap.set(galleryScale, {
-              scale: 1,
-              autoAlpha: 1,
-              transformOrigin: "50% 50%",
-              force3D: true,
-            });
-            if (centerShadow) {
-              gsap.set(centerShadow, {
-                opacity: 0.92,
-                force3D: true,
-              });
-            }
-            if (badgeTl) gsap.set(badgeTl, { x: 0, y: 0, opacity: 1, force3D: true });
-            if (accentTr) gsap.set(accentTr, { x: 0, y: 0, opacity: 1, force3D: true });
-            if (ashTransition) gsap.set(ashTransition, { opacity: 0 });
-            if (titleVeil) gsap.set(titleVeil, { opacity: 0 });
-            if (titleWrap) {
-              gsap.set(titleWrap, {
-                scale: 0.94,
-                opacity: 1,
-                y: 28,
+              // Pure GPU `clip-path: inset(...)` + uniform `scale3d` expansion:
+              // zero per-frame `border-radius` style repaint, zero anisotropic
+              // stretching, and 100% pixel-locked badge/shadow synchronization.
+              const expandState = { p: 0 };
+              let lastAppliedP = -1;
+              let stageW = stage.clientWidth;
+              let stageH = stage.clientHeight;
+              let lastPrismCovered = false;
+              let lastGalleryPaused = false;
+
+              const applyExpansion = (force = false) => {
+                const p = expandState.p;
+                if (!force && Math.abs(p - lastAppliedP) < 0.00025) return;
+                lastAppliedP = p;
+
+                const inv = 1 - p;
+                const insetX = Math.max(0, stageW * REST_INSET_X * inv);
+                const insetY = Math.max(0, stageH * REST_INSET_Y * inv);
+                const radius = Math.max(0, REST_RADIUS * inv);
+                const clipValue =
+                  p >= 0.996
+                    ? "inset(0px round 0px)"
+                    : `inset(${insetY.toFixed(2)}px ${insetX.toFixed(2)}px round ${radius.toFixed(2)}px)`;
+
+                centerWindow.style.clipPath = clipValue;
+                centerWindow.style.setProperty("-webkit-clip-path", clipValue);
+
+                const zoom = REST_INNER_ZOOM + (1 - REST_INNER_ZOOM) * p;
+                galleryCounter.style.transform = `scale3d(${zoom.toFixed(5)}, ${zoom.toFixed(5)}, 1)`;
+
+                const moveX = stageW * REST_INSET_X * p;
+                const moveY = stageH * REST_INSET_Y * p;
+                if (badgeTl) {
+                  badgeTl.style.transform = `translate3d(${(-moveX).toFixed(2)}px, ${(-moveY).toFixed(2)}px, 0)`;
+                }
+                if (accentTr) {
+                  accentTr.style.transform = `translate3d(${moveX.toFixed(2)}px, ${(-moveY).toFixed(2)}px, 0)`;
+                }
+                if (centerShadow) {
+                  centerShadow.style.opacity = Math.max(
+                    0,
+                    0.92 * (1 - p * 1.9),
+                  ).toFixed(3);
+                }
+              };
+              applyExpansion(true);
+
+              gsap.set(galleryScale, {
+                scale: 1,
+                autoAlpha: 1,
                 transformOrigin: "50% 50%",
                 force3D: true,
               });
-            }
-            if (bridgeRuleTop) gsap.set(bridgeRuleTop, { scaleX: 0, force3D: true });
-            if (bridgeRuleBottom) gsap.set(bridgeRuleBottom, { scaleX: 0, force3D: true });
-            if (bridgeLine1) gsap.set(bridgeLine1, { yPercent: 108, opacity: 0, force3D: true });
-            if (bridgeLine2) gsap.set(bridgeLine2, { yPercent: 108, opacity: 0, force3D: true });
-            if (performAccent) gsap.set(performAccent, { scaleX: 0, force3D: true });
+              if (badgeTl) gsap.set(badgeTl, { opacity: 1 });
+              if (accentTr) gsap.set(accentTr, { opacity: 1 });
+              if (ashTransition) gsap.set(ashTransition, { opacity: 0 });
+              if (titleVeil) gsap.set(titleVeil, { opacity: 0 });
+              if (titleWrap) {
+                gsap.set(titleWrap, {
+                  scale: 0.94,
+                  opacity: 1,
+                  y: 28,
+                  transformOrigin: "50% 50%",
+                  force3D: true,
+                });
+              }
+              if (bridgeRuleTop) gsap.set(bridgeRuleTop, { scaleX: 0, force3D: true });
+              if (bridgeRuleBottom) gsap.set(bridgeRuleBottom, { scaleX: 0, force3D: true });
+              if (bridgeLine1) gsap.set(bridgeLine1, { yPercent: 108, opacity: 0, force3D: true });
+              if (bridgeLine2) gsap.set(bridgeLine2, { yPercent: 108, opacity: 0, force3D: true });
+              if (performAccent) gsap.set(performAccent, { scaleX: 0, force3D: true });
 
-            const syncOcclusion = (timelineTime: number) => {
-              // Pause PrismFlow once rendered ashTransition fully covers the viewport.
-              const prismCovered = timelineTime >= 0.6;
-              if (prismCovered !== lastPrismCovered) {
-                lastPrismCovered = prismCovered;
-                window.dispatchEvent(
-                  new CustomEvent(PRISM_COVER_EVENT, {
-                    detail: { covered: prismCovered },
-                  }),
+              const syncOcclusion = (timelineTime: number) => {
+                // Pause PrismFlow once ashTransition fully covers the viewport.
+                const prismCovered = timelineTime >= 0.64;
+                if (prismCovered !== lastPrismCovered) {
+                  lastPrismCovered = prismCovered;
+                  window.dispatchEvent(
+                    new CustomEvent(PRISM_COVER_EVENT, {
+                      detail: { covered: prismCovered },
+                    }),
+                  );
+                }
+                // Pause SpatialGallery WebGL via ref event (zero React re-renders mid-scroll).
+                const shouldPauseGallery = timelineTime >= 0.9;
+                if (shouldPauseGallery !== lastGalleryPaused) {
+                  lastGalleryPaused = shouldPauseGallery;
+                  window.dispatchEvent(
+                    new CustomEvent(SPATIAL_PAUSE_EVENT, {
+                      detail: { paused: shouldPauseGallery },
+                    }),
+                  );
+                }
+              };
+
+              const tl = gsap.timeline({
+                onUpdate: () => syncOcclusion(tl.time()),
+                onReverseComplete: () => syncOcclusion(0),
+                onComplete: () => syncOcclusion(1.64),
+                scrollTrigger: {
+                  trigger: stage,
+                  start: "top top",
+                  end: "+=164%",
+                  pin: true,
+                  scrub: 0.52,
+                  anticipatePin: 1,
+                  invalidateOnRefresh: true,
+                  onRefreshInit: () => {
+                    stageW = stage.clientWidth;
+                    stageH = stage.clientHeight;
+                  },
+                  onRefresh: () => {
+                    stageW = stage.clientWidth;
+                    stageH = stage.clientHeight;
+                    applyExpansion(true);
+                  },
+                  onLeaveBack: () => syncOcclusion(0),
+                  onLeave: () => syncOcclusion(1.64),
+                },
+              });
+
+              // --- BEAT 1 (0.00 -> 0.66): Smooth S-curve GPU clip-path fullscreen expansion ---
+              tl.to(
+                expandState,
+                {
+                  p: 1,
+                  ease: "power2.inOut",
+                  duration: 0.66,
+                  onUpdate: () => applyExpansion(false),
+                },
+                0,
+              );
+
+              if (ashTransition) {
+                tl.to(
+                  ashTransition,
+                  {
+                    opacity: 1,
+                    ease: "power1.inOut",
+                    duration: 0.54,
+                  },
+                  0.1,
                 );
               }
-              // Pause SpatialGallery WebGL once autoAlpha/titleVeil hides it cleanly.
-              const shouldPauseGallery = timelineTime >= 0.86;
-              if (shouldPauseGallery !== lastGalleryPaused) {
-                lastGalleryPaused = shouldPauseGallery;
-                setGalleryPaused(shouldPauseGallery);
+
+              // --- BEAT 2 (0.66 -> 0.90): Clean Spatial Gallery handoff ---
+              if (badgeTl) {
+                tl.to(badgeTl, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.64);
               }
-            };
+              if (accentTr) {
+                tl.to(accentTr, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.64);
+              }
 
-            const tl = gsap.timeline({
-              onUpdate: () => syncOcclusion(tl.time()),
-              onReverseComplete: () => syncOcclusion(0),
-              onComplete: () => syncOcclusion(1.52),
-              scrollTrigger: {
-                trigger: stage,
-                start: "top top",
-                end: "+=152%",
-                pin: true,
-                scrub: PSN_SCRUB.stage,
-                anticipatePin: 1,
-                invalidateOnRefresh: true,
-                onRefreshInit: () => {
-                  stageW = stage.clientWidth;
-                  stageH = stage.clientHeight;
-                },
-                onLeaveBack: () => syncOcclusion(0),
-                onLeave: () => syncOcclusion(1.52),
-              },
-            });
-
-            // --- BEAT 1 (0.00 -> 0.62): Pure GPU transform fullscreen expansion ---
-            tl.to(
-              expandState,
-              {
-                p: 1,
-                ease: "none",
-                duration: 0.62,
-                onUpdate: applyExpansion,
-              },
-              0,
-            );
-
-            if (centerShadow) {
               tl.to(
-                centerShadow,
+                galleryScale,
                 {
-                  opacity: 0,
-                  ease: "none",
-                  duration: 0.34,
-                },
-                0,
-              );
-            }
-
-            if (badgeTl) {
-              tl.to(
-                badgeTl,
-                {
-                  x: () => -(stageW * REST_INSET_X),
-                  y: () => -(stageH * REST_INSET_Y),
-                  ease: "none",
-                  duration: 0.62,
-                },
-                0,
-              );
-            }
-            if (accentTr) {
-              tl.to(
-                accentTr,
-                {
-                  x: () => stageW * REST_INSET_X,
-                  y: () => -(stageH * REST_INSET_Y),
-                  ease: "none",
-                  duration: 0.62,
-                },
-                0,
-              );
-            }
-
-            if (ashTransition) {
-              tl.to(
-                ashTransition,
-                {
-                  opacity: 1,
-                  ease: "none",
-                  duration: 0.5,
-                },
-                0.1,
-              );
-            }
-
-            // --- BEAT 2 (0.62 -> 0.86): Clean Spatial Gallery handoff ---
-            if (badgeTl) {
-              tl.to(badgeTl, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.62);
-            }
-            if (accentTr) {
-              tl.to(accentTr, { opacity: 0, ease: PSN_GSAP_EASE.settle, duration: 0.14 }, 0.62);
-            }
-
-            tl.to(
-              galleryScale,
-              {
-                scale: 1.08,
-                autoAlpha: 0,
-                ease: PSN_GSAP_EASE.inOut,
-                duration: 0.24,
-              },
-              0.62,
-            );
-
-            if (titleVeil) {
-              tl.to(
-                titleVeil,
-                {
-                  opacity: 1,
+                  scale: 1.06,
+                  autoAlpha: 0,
                   ease: PSN_GSAP_EASE.inOut,
-                  duration: 0.22,
+                  duration: 0.24,
                 },
-                0.64,
+                0.66,
               );
-            }
 
-            // --- BEAT 3 (0.68 -> 1.08): Progressive line-by-line masked editorial bridge ---
-            if (titleWrap) {
-              tl.to(
-                titleWrap,
-                {
-                  scale: 1,
-                  y: 0,
-                  ease: PSN_GSAP_EASE.out,
-                  duration: 0.36,
-                },
-                0.68,
-              );
-            }
+              if (titleVeil) {
+                tl.to(
+                  titleVeil,
+                  {
+                    opacity: 1,
+                    ease: PSN_GSAP_EASE.inOut,
+                    duration: 0.22,
+                  },
+                  0.68,
+                );
+              }
 
-            if (bridgeRuleTop) {
-              tl.to(
-                bridgeRuleTop,
-                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
-                0.7,
-              );
-            }
+              // --- BEAT 3 (0.72 -> 1.14): Progressive line-by-line masked editorial bridge ---
+              if (titleWrap) {
+                tl.to(
+                  titleWrap,
+                  {
+                    scale: 1,
+                    y: 0,
+                    ease: PSN_GSAP_EASE.out,
+                    duration: 0.36,
+                  },
+                  0.72,
+                );
+              }
 
-            if (bridgeLine1) {
-              tl.to(
-                bridgeLine1,
-                { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
-                0.72,
-              );
-            }
+              if (bridgeRuleTop) {
+                tl.to(
+                  bridgeRuleTop,
+                  { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
+                  0.74,
+                );
+              }
 
-            if (bridgeLine2) {
-              tl.to(
-                bridgeLine2,
-                { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
-                0.8,
-              );
-            }
+              if (bridgeLine1) {
+                tl.to(
+                  bridgeLine1,
+                  { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
+                  0.76,
+                );
+              }
 
-            if (performAccent) {
-              tl.to(
-                performAccent,
-                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.24 },
-                0.9,
-              );
-            }
+              if (bridgeLine2) {
+                tl.to(
+                  bridgeLine2,
+                  { yPercent: 0, opacity: 1, ease: PSN_GSAP_EASE.out, duration: 0.28 },
+                  0.84,
+                );
+              }
 
-            if (bridgeRuleBottom) {
-              tl.to(
-                bridgeRuleBottom,
-                { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
-                0.9,
-              );
-            }
+              if (performAccent) {
+                tl.to(
+                  performAccent,
+                  { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.24 },
+                  0.94,
+                );
+              }
 
-            // --- BEAT 4 (1.08 -> 1.46): Smooth upward glide into crown above Capabilities grid ---
-            if (titleWrap) {
-              tl.to(
-                titleWrap,
-                {
-                  y: () => -(stageH * 0.335),
-                  scale: 0.78,
-                  ease: PSN_GSAP_EASE.inOut,
-                  duration: 0.38,
-                },
-                1.08,
-              );
-            }
+              if (bridgeRuleBottom) {
+                tl.to(
+                  bridgeRuleBottom,
+                  { scaleX: 1, ease: PSN_GSAP_EASE.out, duration: 0.26 },
+                  0.94,
+                );
+              }
 
-            // Subtle hairline dissolution as the headline settles into the Bento grid crown
-            if (bridgeRuleBottom) {
-              tl.to(
-                bridgeRuleBottom,
-                { opacity: 0.35, ease: PSN_GSAP_EASE.settle, duration: 0.28 },
-                1.14,
-              );
-            }
+              // --- BEAT 4 (1.14 -> 1.56): Smooth upward glide into crown above Capabilities grid ---
+              if (titleWrap) {
+                tl.to(
+                  titleWrap,
+                  {
+                    y: () => -(stageH * 0.335),
+                    scale: 0.78,
+                    ease: PSN_GSAP_EASE.inOut,
+                    duration: 0.42,
+                  },
+                  1.14,
+                );
+              }
 
-            // Lock total timeline duration to 1.52 (matching end: "+=152%")
-            tl.to({}, { duration: 0.06 }, 1.46);
-          },
-        );
+              // Subtle hairline dissolution as the headline settles into the Bento grid crown
+              if (bridgeRuleBottom) {
+                tl.to(
+                  bridgeRuleBottom,
+                  { opacity: 0.35, ease: PSN_GSAP_EASE.settle, duration: 0.28 },
+                  1.2,
+                );
+              }
 
-        ScrollTrigger.refresh();
+              // Lock total timeline duration to 1.64 (matching end: "+=164%")
+              tl.to({}, { duration: 0.08 }, 1.56);
+            },
+          );
+        }, 10);
       },
     );
 
     return () => {
       cancelled = true;
+      cancelPinSetup?.();
       mm?.revert();
     };
   }, [scrollReady, isDesktop]);
@@ -746,8 +788,11 @@ export function WhatWeCreate({
           }}
         />
 
-        {/* Stationary Wide Side Matte-Glass Cards (z-10 — never slide, scale, or fade) */}
-        <div className="pointer-events-none absolute inset-0 z-10 flex w-full items-center justify-between px-6 xl:px-8">
+        {/* Stationary Wide Side Matte-Glass Cards (z-10 — subtle approach settle, stationary during expansion) */}
+        <div
+          data-side-cards-layer
+          className="pointer-events-none absolute inset-0 z-10 flex w-full items-center justify-between px-6 will-change-transform xl:px-8"
+        >
           <div className="pointer-events-auto w-[30.5%]">
             <MatteGlassTextCard
               num="01"
@@ -780,28 +825,27 @@ export function WhatWeCreate({
           className="pointer-events-none absolute inset-0 z-[15] m-auto h-[76svh] w-[33.5%] rounded-[32px] bg-[#030903]/45 shadow-[0_24px_48px_-18px_rgb(0_0_0/0.72),0_0_40px_-20px_rgb(183_255_0/0.2)] will-change-[opacity]"
         />
 
-        {/* True Edge-to-Edge Fullscreen Spatial Gallery Shell (z-20, pure GPU transform window) */}
+        {/* True Edge-to-Edge Fullscreen Spatial Gallery Shell (z-20, pure GPU clip-path window) */}
         <div
           data-center-card
-          className="pointer-events-none relative z-20 h-screen w-full supports-[height:100svh]:h-[100svh]"
+          className="pointer-events-none relative z-20 h-screen w-full will-change-transform supports-[height:100svh]:h-[100svh]"
         >
           <div
             data-center-window
-            className="relative h-full w-full origin-center overflow-hidden will-change-transform"
+            className="relative h-full w-full overflow-hidden will-change-[clip-path]"
             style={{
-              transform: REST_WINDOW_TRANSFORM,
-              borderRadius: REST_WINDOW_RADIUS,
+              clipPath: REST_CLIP_PATH,
+              WebkitClipPath: REST_CLIP_PATH,
             }}
           >
             <div
               data-gallery-counter
               className="h-full w-full origin-center will-change-transform"
-              style={{ transform: REST_COUNTER_TRANSFORM }}
+              style={{ transform: REST_INNER_TRANSFORM }}
             >
               <SpatialGalleryInterior
                 desktopScaled
                 mounted={nearDesktopGallery && isDesktop === true}
-                paused={galleryPaused}
                 items={spatialItems}
               />
             </div>

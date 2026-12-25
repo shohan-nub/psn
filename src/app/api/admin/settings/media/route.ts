@@ -1,11 +1,16 @@
-import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getDb } from "@/db";
-import { requireAdminApi } from "@/server/auth/session";
 import {
   getCmsRuntimeConfig,
   upsertCmsSetting,
 } from "@/server/settings/config";
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  readJsonBody,
+  requireAuthorizedAdmin,
+} from "@/server/http/api";
 
 const mediaConfigSchema = z.object({
   maxUploadMb: z.number().int().min(10).max(2048),
@@ -13,69 +18,53 @@ const mediaConfigSchema = z.object({
 });
 
 export async function PATCH(request: Request) {
-  const session = await requireAdminApi();
-  if (!session) {
-    return NextResponse.json(
-      { error: "Unauthorized" },
-      { status: 401, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const auth = await requireAuthorizedAdmin(request);
+  if (!auth.ok) return auth.response;
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
-    );
-  }
+  const { session } = auth;
+  const bodyRes = await readJsonBody(request, 16 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
 
-  const parsed = mediaConfigSchema.safeParse(body);
+  const parsed = mediaConfigSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
-    return NextResponse.json(
-      {
-        error:
-          "Upload limit must be 10–2048 MB and video clip duration must be 3–60 seconds.",
-      },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+    return apiError(
+      "Upload limit must be 10–2048 MB and video clip duration must be 3–60 seconds.",
+      400,
+      { code: "VALIDATION_ERROR" },
     );
   }
 
   try {
     const db = getDb();
-    await Promise.all([
-      upsertCmsSetting(
-        db,
+    await db.transaction(async (tx) => {
+      await upsertCmsSetting(
+        tx,
         "max_upload_mb",
         String(parsed.data.maxUploadMb),
         session.user.id,
-      ),
-      upsertCmsSetting(
-        db,
+      );
+      await upsertCmsSetting(
+        tx,
         "max_video_clip_seconds",
         String(parsed.data.maxVideoClipSeconds),
         session.user.id,
-      ),
-    ]);
+      );
+    });
 
     const updated = await getCmsRuntimeConfig(db);
 
-    return NextResponse.json(
-      {
-        ok: true,
-        mediaConfig: {
-          maxUploadMb: updated.maxUploadMb,
-          maxVideoClipSeconds: updated.maxVideoClipSeconds,
-        },
+    return apiJson({
+      ok: true,
+      mediaConfig: {
+        maxUploadMb: updated.maxUploadMb,
+        maxVideoClipSeconds: updated.maxVideoClipSeconds,
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
+    });
   } catch (err) {
-    console.error("[api/admin/settings/media] PATCH error:", err);
-    return NextResponse.json(
-      { error: "Failed to save media configuration." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "api/admin/settings/media",
+      err,
+      "Failed to save media configuration.",
     );
   }
 }

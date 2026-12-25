@@ -1,8 +1,8 @@
-import { NextResponse } from "next/server";
+import { cookies } from "next/headers";
 import { z } from "zod";
 import { eq } from "drizzle-orm";
 import { getDb, adminUsers } from "@/db";
-import { verifyPassword } from "@/server/auth/password";
+import { verifyDummyPassword, verifyPassword } from "@/server/auth/password";
 import {
   checkLoginRateLimit,
   clearFailedLogin,
@@ -10,32 +10,42 @@ import {
   recordFailedLogin,
 } from "@/server/auth/rateLimit";
 import {
+  buildSessionCookieOptions,
   createAdminSession,
-  shouldUseSecureCookie,
+  verifySameOrigin,
 } from "@/server/auth/session";
 import { ADMIN_SESSION_COOKIE } from "@/server/auth/constants";
+import {
+  apiError,
+  apiJson,
+  handleApiError,
+  readJsonBody,
+} from "@/server/http/api";
 
 const loginSchema = z.object({
-  email: z.string().trim().email("Enter a valid email address."),
+  email: z.string().trim().email("Enter a valid email address.").max(191),
   password: z.string().min(1, "Password is required.").max(256),
 });
 
 export async function POST(request: Request) {
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    return NextResponse.json(
-      { error: "Invalid JSON request body." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+  const originCheck = verifySameOrigin(request);
+  if (!originCheck.ok) {
+    return apiError(
+      originCheck.reason ?? "Cross-origin login request rejected.",
+      403,
+      { code: "CSRF_ORIGIN_REJECTED" },
     );
   }
 
-  const parsed = loginSchema.safeParse(body);
+  const bodyRes = await readJsonBody(request, 8 * 1024);
+  if (!bodyRes.ok) return bodyRes.response;
+
+  const parsed = loginSchema.safeParse(bodyRes.data);
   if (!parsed.success) {
-    return NextResponse.json(
-      { error: parsed.error.issues[0]?.message ?? "Invalid credentials." },
-      { status: 400, headers: { "Cache-Control": "no-store" } },
+    return apiError(
+      parsed.error.issues[0]?.message ?? "Invalid credentials.",
+      400,
+      { code: "VALIDATION_ERROR" },
     );
   }
 
@@ -45,17 +55,13 @@ export async function POST(request: Request) {
 
   const limit = checkLoginRateLimit(ip, email);
   if (!limit.allowed) {
-    return NextResponse.json(
+    return apiError(
+      `Too many failed login attempts. Try again in ${Math.ceil(limit.retryAfterSec / 60)} minute(s).`,
+      429,
       {
-        error: `Too many failed login attempts. Try again in ${Math.ceil(limit.retryAfterSec / 60)} minute(s).`,
-        retryAfterSec: limit.retryAfterSec,
-      },
-      {
-        status: 429,
-        headers: {
-          "Cache-Control": "no-store",
-          "Retry-After": String(limit.retryAfterSec),
-        },
+        code: "RATE_LIMITED",
+        extra: { retryAfterSec: limit.retryAfterSec },
+        headers: { "Retry-After": String(limit.retryAfterSec) },
       },
     );
   }
@@ -69,59 +75,55 @@ export async function POST(request: Request) {
       .limit(1);
 
     if (!user || !user.isActive) {
+      // Constant-time Argon2id work prevents email enumeration by latency.
+      await verifyDummyPassword(password);
       recordFailedLogin(ip, email);
-      return NextResponse.json(
-        { error: "Invalid email or password." },
-        { status: 401, headers: { "Cache-Control": "no-store" } },
-      );
+      return apiError("Invalid email or password.", 401, {
+        code: "INVALID_CREDENTIALS",
+      });
     }
 
     const valid = await verifyPassword(user.passwordHash, password);
     if (!valid) {
       recordFailedLogin(ip, email);
-      return NextResponse.json(
-        { error: "Invalid email or password." },
-        { status: 401, headers: { "Cache-Control": "no-store" } },
-      );
+      return apiError("Invalid email or password.", 401, {
+        code: "INVALID_CREDENTIALS",
+      });
     }
 
     clearFailedLogin(ip, email);
+
+    const cookieStore = await cookies();
+    const priorSessionToken =
+      cookieStore.get(ADMIN_SESSION_COOKIE)?.value ?? null;
 
     const session = await createAdminSession({
       userId: user.id,
       ipAddress: ip,
       userAgent: request.headers.get("user-agent"),
+      priorSessionToken,
     });
 
-    const response = NextResponse.json(
-      {
-        ok: true,
-        user: {
-          id: user.id,
-          email: user.email,
-          name: user.name,
-          role: user.role,
-        },
+    const response = apiJson({
+      ok: true,
+      user: {
+        id: user.id,
+        email: user.email,
+        name: user.name,
+        role: user.role,
       },
-      { headers: { "Cache-Control": "no-store" } },
-    );
-
-    response.cookies.set({
-      name: ADMIN_SESSION_COOKIE,
-      value: session.rawToken,
-      httpOnly: true,
-      sameSite: "lax",
-      secure: shouldUseSecureCookie(request),
-      path: "/",
-      expires: session.expiresAt,
     });
+
+    response.cookies.set(
+      buildSessionCookieOptions(request, session.rawToken, session.expiresAt),
+    );
 
     return response;
   } catch (err) {
-    console.error("[admin/auth/login] Error:", err);
-    return NextResponse.json(
-      { error: "Authentication service unavailable. Verify MariaDB connection." },
-      { status: 500, headers: { "Cache-Control": "no-store" } },
+    return handleApiError(
+      "admin/auth/login",
+      err,
+      "Authentication service unavailable. Verify MariaDB connection.",
     );
   }
 }

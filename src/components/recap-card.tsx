@@ -1705,26 +1705,25 @@ function Badge({
   shown: boolean;
 }) {
   const [open, setOpen] = React.useState(false);
+  const [everOpened, setEverOpened] = React.useState(false);
   const progress = Math.min(1, Math.max(0, badge.progress ?? 1));
   const earned = progress >= 1;
   const Icon = ICONS[badge.icon];
   const noteId = React.useId();
-  // The disc's radius, which the note's bump wraps around.
+  // The disc's radius, measured lazily only when a badge tooltip is opened
+  // (avoids 4 ResizeObservers, 4 `text-balance` spans, and 28 MotionValues on mount).
   const disc = React.useRef<HTMLSpanElement>(null);
   const [discRadius, setDiscRadius] = React.useState(26);
-  React.useLayoutEffect(() => {
-    const el = disc.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver((entries) => {
-      const w = entries[0]?.contentRect.width;
-      if (w && w > 0) {
-        const nextR = Math.round((w / 2) * 2) / 2;
-        setDiscRadius((prev) => (prev === nextR ? prev : nextR));
-      }
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+
+  const handleOpen = () => {
+    const w = disc.current?.offsetWidth;
+    if (w && w > 0) {
+      const nextR = Math.round((w / 2) * 2) / 2;
+      setDiscRadius((prev) => (prev === nextR ? prev : nextR));
+    }
+    setEverOpened(true);
+    setOpen(true);
+  };
   const R = 30;
   const CIRCUMFERENCE = 2 * Math.PI * R;
 
@@ -1734,15 +1733,17 @@ function Badge({
         type="button"
         aria-describedby={noteId}
         aria-label={`${badge.label}${earned ? ", earned" : `, ${Math.round(progress * 100)}% there`}`}
-        onPointerEnter={() => setOpen(true)}
+        onPointerEnter={handleOpen}
         onPointerLeave={() => setOpen(false)}
-        onFocus={() => setOpen(true)}
+        onFocus={handleOpen}
         onBlur={() => setOpen(false)}
         transition={POP}
         className="group/badge flex w-full cursor-pointer flex-col items-center gap-2.5 rounded-2xl pb-1 pt-2 outline-none focus-visible:ring-2 focus-visible:ring-[#24500B]/40"
       >
         <span className="relative grid size-14 place-items-center @[22rem]:size-16">
-          <LiquidNote open={open} note={badge.note} id={noteId} radius={discRadius} still={still} />
+          {everOpened && (
+            <LiquidNote open={open} note={badge.note} id={noteId} radius={discRadius} still={still} />
+          )}
           <span
             ref={disc}
             className={cn(

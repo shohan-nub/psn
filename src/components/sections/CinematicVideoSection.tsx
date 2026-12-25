@@ -2,7 +2,11 @@
 
 import * as React from "react";
 import type { ResolvedSlotMedia } from "@/lib/cms-media";
-import { useHydratedReducedMotion, useNearViewport } from "@/lib/motion";
+import {
+  useHydratedReducedMotion,
+  useNearViewport,
+} from "@/lib/motion";
+import { isFastScrolling, isScrolling } from "@/lib/webgl";
 
 const DEFAULT_VIDEO_SRC = "/videos/uivitali_pindown_16x9.mp4";
 const VIDEO_ASPECT = 16 / 9;
@@ -298,7 +302,11 @@ export function CinematicVideoSection({
   const still = useHydratedReducedMotion();
   const nearViewport = useNearViewport(sectionRef, "1100px 0px");
 
-  const isPinnedLayout = hydrated && nearViewport && !still;
+  // Keep the lightweight stage container in its stable pinned geometry from
+  // initial hydration (eliminates mid-scroll class/height reflow when entering
+  // `nearViewport`), while `<video src>` & `poster` remain strictly lazy until
+  // `nearViewport` is reached.
+  const isPinnedLayout = hydrated && !still;
   const activeMainFailed =
     mainMedia !== null && failedSrc === mainMedia.src;
   const isImageOverride =
@@ -424,26 +432,46 @@ export function CinematicVideoSection({
     };
   }, [nearViewport, effectiveVideoSrc, isImageOverride]);
 
+  // Pre-arm ScrollTrigger pin-spacer during a calm post-Hero idle slice
+  // (or immediately once `nearViewport` fires if the user jumps straight down)
+  // while `<video src>` & `poster` stay strictly lazy on `nearViewport`.
+  const [idlePinReady, setIdlePinReady] = React.useState(false);
+  const pinArmed = idlePinReady || nearViewport;
+  React.useEffect(() => {
+    if (pinArmed || still) return;
+    const timer = window.setTimeout(() => {
+      React.startTransition(() => {
+        setIdlePinReady(true);
+      });
+    }, 1650);
+    return () => window.clearTimeout(timer);
+  }, [pinArmed, still]);
+
   // GSAP ScrollTrigger GPU-composited scroll expansion.
   React.useEffect(() => {
-    if (!hydrated || !nearViewport || still) return;
+    if (!hydrated || !pinArmed || still) return;
 
     let cancelled = false;
+    let cancelPinIdle: (() => void) | null = null;
     let ctx: { revert: () => void } | null = null;
     let bodyResizeObserver: ResizeObserver | null = null;
-    let refreshRaf = 0;
+    let refreshTimer = 0;
 
-    void import("@/lib/gsap-sync").then(({ ensureGsapScrollTrigger }) => {
-      if (cancelled) return;
-      const { gsap, ScrollTrigger } = ensureGsapScrollTrigger();
+    void import("@/lib/gsap-sync").then(
+      ({ ensureGsapScrollTrigger, scheduleIdlePinSetup }) => {
+        if (cancelled) return;
+        const { gsap, ScrollTrigger } = ensureGsapScrollTrigger();
 
-      const stage = stageRef.current;
-      const winEl = windowRef.current;
-      const mediaEl = mediaRef.current;
-      const shadowEl = shadowRef.current;
-      if (!stage || !winEl || !mediaEl) return;
+        cancelPinIdle = scheduleIdlePinSetup(() => {
+          cancelPinIdle = null;
+          if (cancelled) return;
+          const stage = stageRef.current;
+          const winEl = windowRef.current;
+          const mediaEl = mediaRef.current;
+          const shadowEl = shadowRef.current;
+          if (!stage || !winEl || !mediaEl) return;
 
-      ctx = gsap.context(() => {
+          ctx = gsap.context(() => {
         // Cache stage dimensions on init/refresh — zero DOM layout reads during
         // 60/90/120/144Hz scroll scrubbing!
         let stageW = stage.clientWidth;
@@ -519,33 +547,50 @@ export function CinematicVideoSection({
       }, sectionRef);
 
       // Automatically resync ScrollTrigger offsets if dynamically hydrated
-      // pinned sections above (WhatWeCreate / PortfolioShowcaseGrid) change
-      // document height after this section mounts.
-      let prevBodyHeight = document.body.scrollHeight;
+      // sections above change document height — using ResizeObserver's
+      // already-computed `contentRect.height` (zero `scrollHeight` forced
+      // reflow!) and deferring `ScrollTrigger.refresh(true)` until scrolling
+      // settles so pin-spacers are NEVER torn down mid-scroll.
+      let prevBodyHeight = -1;
+      const scheduleSafeRefresh = () => {
+        if (cancelled) return;
+        if (refreshTimer) window.clearTimeout(refreshTimer);
+        refreshTimer = window.setTimeout(() => {
+          refreshTimer = 0;
+          if (cancelled) return;
+          if (isScrolling() || isFastScrolling()) {
+            scheduleSafeRefresh();
+            return;
+          }
+          ScrollTrigger.refresh(true);
+        }, 180);
+      };
+
       if (typeof ResizeObserver !== "undefined") {
-        bodyResizeObserver = new ResizeObserver(() => {
-          const nextHeight = document.body.scrollHeight;
+        bodyResizeObserver = new ResizeObserver((entries) => {
+          const nextHeight = entries[0]?.contentRect.height ?? 0;
+          if (nextHeight <= 0) return;
+          if (prevBodyHeight < 0) {
+            prevBodyHeight = nextHeight;
+            return;
+          }
           if (Math.abs(nextHeight - prevBodyHeight) < 8) return;
           prevBodyHeight = nextHeight;
-          if (refreshRaf) window.cancelAnimationFrame(refreshRaf);
-          refreshRaf = window.requestAnimationFrame(() => {
-            refreshRaf = 0;
-            ScrollTrigger.refresh();
-          });
+          scheduleSafeRefresh();
         });
         bodyResizeObserver.observe(document.body);
       }
-
-      ScrollTrigger.refresh();
+      }, 30);
     });
 
     return () => {
       cancelled = true;
-      if (refreshRaf) window.cancelAnimationFrame(refreshRaf);
+      cancelPinIdle?.();
+      if (refreshTimer) window.clearTimeout(refreshTimer);
       bodyResizeObserver?.disconnect();
       ctx?.revert();
     };
-  }, [hydrated, nearViewport, mode, still]);
+  }, [hydrated, pinArmed, mode, still]);
 
   const stageClassName = !isPinnedLayout
     ? "mx-auto flex w-full max-w-[480px] items-center justify-center px-4 sm:px-6 md:max-w-[1024px] lg:max-w-[1460px] lg:px-10 xl:px-14"

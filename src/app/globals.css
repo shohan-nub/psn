@@ -307,18 +307,10 @@ body {
   will-change: opacity;
 }
 
-/* GPU-composited Hero & Navbar entrance animations (zero GSAP main-thread cost) */
-@keyframes psn-ring-in {
-  from {
-    opacity: 0;
-    transform: scale(0.94);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
+/* GPU-composited Hero & Navbar entrance animations (zero GSAP main-thread cost).
+   Note: The Hero circle's 4-stage reveal & expansion is driven natively inside
+   the WebGL LiquidGlassRing shader (`uIntroFx`), so the unified canvas is never
+   double-scaled by CSS transforms. */
 @keyframes psn-nav-in {
   from {
     opacity: 0;
@@ -344,7 +336,7 @@ body {
 @keyframes psn-word-in {
   from {
     opacity: 0;
-    transform: translate3d(0, 24%, 0);
+    transform: translate3d(0, 22%, 0);
   }
   to {
     opacity: 1;
@@ -352,31 +344,51 @@ body {
   }
 }
 
-[data-hero-ring] {
-  animation: psn-ring-in 0.85s var(--ease-premium) 0.01s both;
-}
-
 [data-nav-reveal] {
-  animation: psn-nav-in 0.5s var(--ease-premium)
-    calc(0.02s + var(--nav-i, 0) * 0.026s) both;
+  animation: psn-nav-in 0.52s var(--ease-premium)
+    calc(0.06s + var(--nav-i, 0) * 0.026s) both;
 }
 
 [data-hero-logo] {
-  animation: psn-rise-in 0.48s var(--ease-premium) 0.01s both;
+  animation: psn-rise-in 0.52s var(--ease-premium) 0.08s both;
 }
 
 [data-word] {
-  animation: psn-word-in 0.62s var(--ease-premium)
-    calc(0.02s + var(--word-i, 0) * 0.026s) both;
+  animation: psn-word-in 0.64s var(--ease-premium)
+    calc(0.10s + var(--word-i, 0) * 0.028s) both;
 }
 
 [data-hero-cta] {
-  animation: psn-rise-in 0.5s var(--ease-premium)
-    calc(0.22s + var(--cta-i, 0) * 0.045s) both;
+  animation: psn-rise-in 0.52s var(--ease-premium)
+    calc(0.32s + var(--cta-i, 0) * 0.05s) both;
 }
 
-[data-transition-metrics] {
-  animation: psn-rise-in 0.5s var(--ease-premium) 0.28s both;
+@keyframes psn-scroll-wheel {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -1px, 0);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  75% {
+    opacity: 0.95;
+    transform: translate3d(0, 11px, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 13px, 0);
+  }
+}
+
+.psn-scroll-wheel {
+  animation: psn-scroll-wheel 1.85s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+[data-hero-scroll-indicator-inner] {
+  animation: psn-rise-in 0.6s var(--ease-premium) 0.55s both;
 }
 
 /* ------------------------------------------------------------------ */
@@ -438,15 +450,19 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-hero-ring],
   [data-nav-reveal],
   [data-hero-logo],
   [data-word],
   [data-hero-cta],
-  [data-transition-metrics] {
+  [data-hero-scroll-indicator-inner] {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
+  }
+  .psn-scroll-wheel {
+    animation: none !important;
+    opacity: 0.9 !important;
+    transform: translate3d(0, 4px, 0) !important;
   }
   .text-shine::after {
     animation: none !important;

@@ -1,31 +1,27 @@
-import { NextResponse } from "next/server";
-import { ADMIN_SESSION_COOKIE } from "@/server/auth/constants";
 import {
+  buildClearSessionCookieOptions,
   revokeCurrentSession,
-  shouldUseSecureCookie,
+  verifySameOrigin,
 } from "@/server/auth/session";
+import { apiError, apiJson } from "@/server/http/api";
 
 export async function POST(request: Request) {
+  const originCheck = verifySameOrigin(request);
+  if (!originCheck.ok) {
+    return apiError(
+      originCheck.reason ?? "Cross-origin logout request rejected.",
+      403,
+      { code: "CSRF_ORIGIN_REJECTED" },
+    );
+  }
+
   try {
     await revokeCurrentSession();
   } catch (err) {
     console.error("[admin/auth/logout] Session revoke error:", err);
   }
 
-  const response = NextResponse.json(
-    { ok: true },
-    { headers: { "Cache-Control": "no-store" } },
-  );
-
-  response.cookies.set({
-    name: ADMIN_SESSION_COOKIE,
-    value: "",
-    httpOnly: true,
-    sameSite: "lax",
-    secure: shouldUseSecureCookie(request),
-    path: "/",
-    maxAge: 0,
-  });
-
+  const response = apiJson({ ok: true });
+  response.cookies.set(buildClearSessionCookieOptions(request));
   return response;
 }

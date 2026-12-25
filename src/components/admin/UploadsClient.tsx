@@ -42,7 +42,7 @@ interface ProcessingJobRow {
   processedByteSize: number | null;
   originalDurationSec: number | null;
   processedDurationSec: number | null;
-  posterRelPath: string | null;
+  hasPoster: boolean;
 }
 
 interface TransferItem {
@@ -513,7 +513,7 @@ export function UploadsClient({
                     onClick={() => setPreviewJob(job)}
                     className="group relative h-[76px] w-full shrink-0 overflow-hidden rounded-xl border border-[#182331]/10 bg-[#10161F] disabled:cursor-default sm:w-32"
                   >
-                    {job.posterRelPath ? (
+                    {job.hasPoster ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img
                         src={`/api/admin/media/${job.assetId}/file?variant=poster`}
@@ -679,7 +679,7 @@ export function UploadsClient({
                 <video
                   src={`/api/admin/media/${previewJob.assetId}/file?variant=processed`}
                   poster={
-                    previewJob.posterRelPath
+                    previewJob.hasPoster
                       ? `/api/admin/media/${previewJob.assetId}/file?variant=poster`
                       : undefined
                   }

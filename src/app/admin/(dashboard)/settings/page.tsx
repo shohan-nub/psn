@@ -3,7 +3,10 @@ import { connection } from "next/server";
 import { checkDatabaseHealth, getDb } from "@/db";
 import { requireAdminPage } from "@/server/auth/session";
 import { getCmsRuntimeConfig } from "@/server/settings/config";
-import { getFfmpegDiagnostics } from "@/server/media/ffmpeg";
+import {
+  getFfmpegDiagnostics,
+  toSafeFfmpegDiagnostics,
+} from "@/server/media/ffmpeg";
 import { STORAGE_SUBDIRS } from "@/server/media/storage";
 import { SettingsClient } from "@/components/admin/SettingsClient";
 
@@ -38,11 +41,11 @@ async function SettingsLoader() {
           acceptedVideoExtensions: config.acceptedVideoExtensions,
         },
         storage: {
-          root: config.storageRoot,
+          root: "Managed Local Volume (storage/media)",
           subdirectories: STORAGE_SUBDIRS,
         },
         database: dbHealth,
-        ffmpeg,
+        ffmpeg: toSafeFfmpegDiagnostics(ffmpeg),
       }}
     />
   );

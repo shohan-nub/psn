@@ -16,6 +16,7 @@ import {
 import {
   getRingUniformLocations,
   RING_FRAGMENT_SHADER,
+  RING_INTRO_DURATION,
   RING_VERTEX_SHADER,
   uploadRingFrameUniforms,
   type RingUniformLocations,
@@ -91,7 +92,8 @@ export function LiquidGlassRing({
     let fastScrolling = isFastScrolling();
     let unsubFrame: (() => void) | null = null;
     let elapsed = 0;
-    let opacity = 0;
+    let introElapsed = reducedMotion ? RING_INTRO_DURATION : 0;
+    let opacity = 1;
 
     const ptrTarget = { x: 0, y: 0 };
     const ptrCurr = { x: 0, y: 0 };
@@ -187,7 +189,7 @@ export function LiquidGlassRing({
         typeof navigator !== "undefined" &&
         (navigator.hardwareConcurrency || 8) <= 4;
       const isNarrow = rectW < 768;
-      const dprCap = isNarrow ? 0.78 : lowCores ? 0.95 : 1.1;
+      const dprCap = isNarrow ? 1.05 : lowCores ? 0.95 : 1.05;
       const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
       width = Math.max(1, Math.round(rectW * dpr));
       height = Math.max(1, Math.round(rectH * dpr));
@@ -214,6 +216,9 @@ export function LiquidGlassRing({
         interact: interactCurr,
         scrollOffsetPx: 0,
         opacity: reducedMotion ? 1 : opacity,
+        introProgress: reducedMotion
+          ? 1
+          : Math.min(1, introElapsed / RING_INTRO_DURATION),
       });
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
@@ -234,7 +239,10 @@ export function LiquidGlassRing({
 
       const dt = info.dt;
       elapsed += dt * speed;
-      if (opacity < 1) opacity = Math.min(1, opacity + dt * 2.8);
+      if (introElapsed < RING_INTRO_DURATION) {
+        introElapsed = Math.min(RING_INTRO_DURATION, introElapsed + dt);
+      }
+      if (opacity < 1) opacity = Math.min(1, opacity + dt * 3.0);
 
       const followRate = interactTarget > 0 ? 2.3 : 1.45;
       const sPtr = 1 - Math.exp(-dt * followRate);
@@ -316,7 +324,8 @@ export function LiquidGlassRing({
       gl.clearColor(0, 0, 0, 0);
 
       programReady = true;
-      opacity = reducedMotion ? 1 : 0.05;
+      introElapsed = reducedMotion ? RING_INTRO_DURATION : 0;
+      opacity = 1;
       resize();
       drawFrame();
       startLoop();
@@ -402,6 +411,7 @@ export function LiquidGlassRing({
         ringPtrCurr.x = ringPtrCurr.y = 0;
         velCurr.x = velCurr.y = 0;
         interactCurr = 0;
+        introElapsed = RING_INTRO_DURATION;
         opacity = 1;
         drawFrame();
       } else {
